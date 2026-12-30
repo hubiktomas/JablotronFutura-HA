@@ -176,7 +176,7 @@ if _HAS_REAL_HA:
             # Advance time for debounced refresh & periodic coordinator polling
             reads_before = srv.read_count
             async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15))
-            await hass.async_block_till_done()
+            await hass.async_block_till_done(wait_background_tasks=True)
             assert srv.read_count > reads_before
 
             # Assert zero deprecation / coordinator warnings from jablotron_futura
@@ -194,6 +194,9 @@ if _HAS_REAL_HA:
             await asyncio.sleep(0)
             await hass.async_block_till_done(wait_background_tasks=True)
         finally:
+            if entry.state.name == "LOADED":
+                await hass.config_entries.async_unload(entry.entry_id)
+                await hass.async_block_till_done(wait_background_tasks=True)
             await srv.stop()
 
     def test_real_ha_coordinator_namespace_collision_guard() -> None:
@@ -289,5 +292,8 @@ if _HAS_REAL_HA:
             await asyncio.sleep(0)
             await hass.async_block_till_done(wait_background_tasks=True)
         finally:
+            if entry.state.name == "LOADED":
+                await hass.config_entries.async_unload(entry.entry_id)
+                await hass.async_block_till_done(wait_background_tasks=True)
             await futura_srv.stop()
             await uti_srv.stop()
