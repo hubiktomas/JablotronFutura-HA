@@ -138,7 +138,7 @@ class MockModbusServer:
             if _splits_composite(addr, count, self.hr_composites):
                 return bytes([fc | 0x80, 0x02])
             vals = list(struct.unpack(f">{count}H", pdu[6 : 6 + bc]))
-            for offset, v in enumerate(vals):
+            for offset in range(len(vals)):
                 if (addr + offset) not in self.holding_regs:
                     return bytes([fc | 0x80, 0x02])
             for offset, v in enumerate(vals):

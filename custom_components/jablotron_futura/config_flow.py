@@ -131,7 +131,7 @@ def _parse_access_code(raw: Any) -> int | None:
 
 
 async def _async_probe_futura(
-    host: str, port: int, unit_id: int, timeout: float
+    host: str, port: int, unit_id: int, request_timeout: float
 ) -> tuple[FuturaDeviceInfo, bool]:
     """Connect to a Jablotron Futura Modbus TCP server and read system info.
 
@@ -143,7 +143,7 @@ async def _async_probe_futura(
         port=int(port),
         unit_id=int(unit_id),
         protocol=PROTOCOL_TCP,
-        timeout=float(timeout),
+        timeout=float(request_timeout),
     )
     try:
         has_device_id = True
@@ -177,7 +177,7 @@ async def _async_probe_futura(
 
 
 async def _async_probe_coolbreeze(
-    host: str, port: int, unit_id: int, protocol: str, timeout: float
+    host: str, port: int, unit_id: int, protocol: str, request_timeout: float
 ) -> None:
     """Verify optional direct CoolBreeze UTI-INV-485(E) Modbus reachability."""
     client = AsyncModbusClient(
@@ -185,7 +185,7 @@ async def _async_probe_coolbreeze(
         port=int(port),
         unit_id=int(unit_id),
         protocol=protocol,
-        timeout=float(timeout),
+        timeout=float(request_timeout),
     )
     try:
         await client.async_read_input_registers(*UTI_IR_BLOCK)

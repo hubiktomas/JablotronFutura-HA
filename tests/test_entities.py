@@ -28,12 +28,12 @@ from custom_components.jablotron_futura.const import (  # noqa: E402
     PROTOCOL_TCP,
     WORD_ORDER_LITTLE,
 )
-from custom_components.jablotron_futura.registers import encode_int16  # noqa: E402
 from custom_components.jablotron_futura.coordinator import (  # noqa: E402
     FuturaCoordinator,
     PresetDurations,
 )
 from custom_components.jablotron_futura.modbus import AsyncModbusClient  # noqa: E402
+from custom_components.jablotron_futura.registers import encode_int16  # noqa: E402
 from tests.mock_modbus_server import (  # noqa: E402
     build_futura_mock_server,
     build_uti_mock_server,

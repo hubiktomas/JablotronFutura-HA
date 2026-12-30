@@ -18,7 +18,13 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 
-from .const import DEFAULT_PORT, DEFAULT_TIMEOUT, DEFAULT_UNIT_ID, PROTOCOL_RTU_OVER_TCP, PROTOCOL_TCP
+from .const import (
+    DEFAULT_PORT,
+    DEFAULT_TIMEOUT,
+    DEFAULT_UNIT_ID,
+    PROTOCOL_RTU_OVER_TCP,
+    PROTOCOL_TCP,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
