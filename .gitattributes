@@ -1,0 +1,4 @@
+# Preserve platform-native text handling and binary image integrity
+* text=auto
+*.png binary
+*.jpg binary

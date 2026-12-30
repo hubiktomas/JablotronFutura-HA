@@ -1,0 +1,281 @@
+set_away:
+  name: Set Away / Vacation Schedule
+  description: Schedule Jablotron Futura Away mode (writes func_away_begin HR 6-7 and func_away_end HR 8-9 atomically via FC 16). Defaults to now through +7 days when omitted.
+  fields:
+    start:
+      name: Start time (local)
+      description: Local start datetime (ISO format or Unix timestamp). Defaults to current local time if omitted.
+      required: false
+      example: "2026-12-30T08:00:00"
+      selector:
+        datetime:
+    end:
+      name: End time (local)
+      description: Local end datetime (ISO format or Unix timestamp). Defaults to 7 days after start time if omitted.
+      required: false
+      example: "2027-01-05T18:00:00"
+      selector:
+        datetime:
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple Futura units are configured.
+      required: false
+      selector:
+        text:
+
+clear_away:
+  name: Clear Away / Vacation Schedule
+  description: Disable Away mode by writing 0 to func_away_begin (HR 6-7) and func_away_end (HR 8-9) atomically via FC 16.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple Futura units are configured.
+      required: false
+      selector:
+        text:
+
+set_external_sensor:
+  name: Set VarioBreeze External Sensor
+  description: Feed external room temperature, humidity, CO2, and/or floor temperature from Home Assistant into a Futura/VarioBreeze External Sensor slot (HR 300..375, written atomically via FC 16). Omitted metrics are automatically flagged invalid in ext_sens_invalidate.
+  fields:
+    slot:
+      name: Sensor slot (1-8)
+      description: External virtual sensor slot number (1 to 8).
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 8
+          step: 1
+          mode: box
+    present:
+      name: Present
+      description: Mark the external sensor as present (1) or absent (0).
+      required: false
+      default: true
+      selector:
+        boolean:
+    temperature:
+      name: Air temperature (°C)
+      description: Room air temperature in °C (-20 to 100 °C). Omit if not measured.
+      required: false
+      example: 22.4
+      selector:
+        number:
+          min: -20
+          max: 100
+          step: 0.1
+          unit_of_measurement: "°C"
+          mode: box
+    humidity:
+      name: Relative humidity (%)
+      description: Room relative humidity in % (0 to 100 %). Omit if not measured.
+      required: false
+      example: 48
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          unit_of_measurement: "%"
+          mode: box
+    co2:
+      name: CO2 concentration (ppm)
+      description: Room CO2 concentration in ppm (0 to 10000 ppm). Omit if not measured.
+      required: false
+      example: 680
+      selector:
+        number:
+          min: 0
+          max: 10000
+          step: 10
+          unit_of_measurement: "ppm"
+          mode: box
+    floor_temperature:
+      name: Floor temperature (°C)
+      description: Room floor temperature in °C (-20 to 100 °C). Omit if not measured.
+      required: false
+      example: 24.5
+      selector:
+        number:
+          min: -20
+          max: 100
+          step: 0.1
+          unit_of_measurement: "°C"
+          mode: box
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple Futura units are configured.
+      required: false
+      selector:
+        text:
+
+trigger_external_button:
+  name: Trigger VarioBreeze External Button
+  description: Activate or deactivate an External Virtual Button slot (HR 400..473, written atomically via FC 16) for VarioBreeze zone boost or kitchen hood extraction (up to 3 hours).
+  fields:
+    slot:
+      name: Button slot (1-8)
+      description: External virtual button slot number (1 to 8).
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 8
+          step: 1
+          mode: box
+    mode:
+      name: Button mode
+      description: Choose zone boost (0) or kitchen hood extraction (1).
+      required: false
+      default: boost
+      selector:
+        select:
+          options:
+            - label: Boost
+              value: boost
+            - label: Kitchen Hood
+              value: kitchen_hood
+    duration:
+      name: Duration (seconds)
+      description: Active duration in seconds (0 to 10800 s / 3 hours).
+      required: false
+      default: 1800
+      selector:
+        number:
+          min: 0
+          max: 10800
+          step: 60
+          unit_of_measurement: "s"
+          mode: box
+    active:
+      name: Active
+      description: Set true to activate or false to stop the external button.
+      required: false
+      default: true
+      selector:
+        boolean:
+    present:
+      name: Present
+      description: Mark the external button as present (1) or absent (0).
+      required: false
+      default: true
+      selector:
+        boolean:
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple Futura units are configured.
+      required: false
+      selector:
+        text:
+
+read_registers:
+  name: Read Raw Modbus Registers
+  description: Read contiguous input (FC 04) or holding (FC 03) registers directly from Futura or optional CoolBreeze UTI-INV-485 and return their unsigned 16-bit values.
+  fields:
+    address:
+      name: Start address
+      description: Zero-based Modbus register address.
+      required: true
+      example: 30
+      selector:
+        number:
+          min: 0
+          max: 65535
+          step: 1
+          mode: box
+    count:
+      name: Register count
+      description: Number of contiguous 16-bit registers to read (1 to 125). Never split a uint32 across separate reads.
+      required: false
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 125
+          step: 1
+          mode: box
+    register_type:
+      name: Register type
+      description: Input registers (FC 04) or Holding registers (FC 03).
+      required: false
+      default: input
+      selector:
+        select:
+          options:
+            - label: Input (FC 04)
+              value: input
+            - label: Holding (FC 03)
+              value: holding
+    target:
+      name: Target device
+      description: Read from the main Jablotron Futura server or optional direct CoolBreeze UTI-INV-485 bridge.
+      required: false
+      default: futura
+      selector:
+        select:
+          options:
+            - label: Jablotron Futura
+              value: futura
+            - label: CoolBreeze (UTI-INV-485)
+              value: coolbreeze
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple Futura units are configured.
+      required: false
+      selector:
+        text:
+
+write_registers:
+  name: Write Raw Modbus Holding Registers
+  description: Write one (FC 06) or multiple contiguous (FC 16) holding registers to Futura or (when enabled) direct CoolBreeze UTI-INV-485.
+  fields:
+    address:
+      name: Start address
+      description: Zero-based Modbus holding register address.
+      required: true
+      example: 10
+      selector:
+        number:
+          min: 0
+          max: 65535
+          step: 1
+          mode: box
+    values:
+      name: Register values
+      description: Single integer or list of 16-bit integer values (negative int16 values are automatically two's-complement encoded).
+      required: true
+      example: [220]
+      selector:
+        object:
+    target:
+      name: Target device
+      description: Write to Jablotron Futura or (if write control is enabled) CoolBreeze UTI-INV-485.
+      required: false
+      default: futura
+      selector:
+        select:
+          options:
+            - label: Jablotron Futura
+              value: futura
+            - label: CoolBreeze (UTI-INV-485)
+              value: coolbreeze
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple Futura units are configured.
+      required: false
+      selector:
+        text:
+
+refresh:
+  name: Refresh Data
+  description: Immediately poll Jablotron Futura (and optional direct CoolBreeze UTI-INV-485) outside the regular scan interval.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when multiple Futura units are configured.
+      required: false
+      selector:
+        text:

@@ -1,0 +1,181 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Jablotron Futura (Modbus TCP)",
+        "description": "Enter your Jablotron Futura IP address and Modbus TCP parameters (default port 502, unit ID 1). Note that Futura allows only 1 active Modbus TCP socket at a time.",
+        "data": {
+          "host": "Futura IP address or hostname",
+          "port": "Modbus TCP port",
+          "unit_id": "Modbus unit (slave) ID",
+          "timeout": "Modbus timeout (seconds)",
+          "access_code": "Modbus access code / user password (optional)",
+          "coolbreeze_enabled": "Also configure direct CoolBreeze UTI-INV-485(E) Modbus link (optional)"
+        },
+        "data_description": {
+          "access_code": "Leave blank if Futura user_password is at factory default (65535 / unused).",
+          "coolbreeze_enabled": "Basic CoolBreeze control & status already work via Futura Modbus TCP. Enable this only if you also bridge the UTI-INV-485(E) RS-485 module over TCP for compressor, defrost, exchanger temperature, and Fujitsu error diagnostics."
+        }
+      },
+      "coolbreeze": {
+        "title": "Direct CoolBreeze UTI-INV-485(E) Modbus Link",
+        "description": "Configure the Modbus TCP gateway or RS-485-to-TCP bridge connected to the CoolBreeze UTI-INV-485(E) inverter interface (factory default slave ID 5).",
+        "data": {
+          "coolbreeze_host": "Gateway IP address or hostname",
+          "coolbreeze_port": "Gateway TCP port",
+          "coolbreeze_unit_id": "UTI-INV-485 Modbus slave address (1-247)",
+          "coolbreeze_protocol": "Modbus framing protocol",
+          "coolbreeze_allow_control": "Allow direct inverter MODE / POWER writes (advanced)"
+        },
+        "data_description": {
+          "coolbreeze_allow_control": "Leave off (read-only telemetry) when Futura is the master controlling CoolBreeze. Enable only for standalone UTI-INV-485 setups."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Jablotron Futura",
+        "description": "Update network settings, optional Modbus access code, or optional direct CoolBreeze UTI-INV-485(E) link while preserving entity history.",
+        "data": {
+          "host": "Futura IP address or hostname",
+          "port": "Modbus TCP port",
+          "unit_id": "Modbus unit (slave) ID",
+          "timeout": "Modbus timeout (seconds)",
+          "access_code": "New Modbus access code (leave blank to keep current)",
+          "clear_access_code": "Clear stored Modbus access code",
+          "coolbreeze_enabled": "Configure direct CoolBreeze UTI-INV-485(E) Modbus link"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to Jablotron Futura over Modbus TCP. Check IP, port 502, and verify no other Modbus TCP client is holding Futura's single socket.",
+      "cannot_connect_coolbreeze": "Unable to read input registers 0..5 from the CoolBreeze UTI-INV-485(E) gateway. Verify gateway IP, port, slave address (default 5), and TCP vs RTU-over-TCP framing.",
+      "invalid_access_code": "Access code must be an integer between 0 and 65535.",
+      "invalid_host": "Enter a valid IP address or hostname.",
+      "not_futura": "Device responded on Modbus TCP, but Input Register 0 (fact_device_id) is not 39 (Jablotron Futura).",
+      "unknown": "Unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This Jablotron Futura unit is already configured.",
+      "reconfigure_successful": "Reconfiguration succeeded.",
+      "wrong_device": "The connected Modbus device does not match the Futura unit configured for this entry."
+    }
+  },
+  "selector": {
+    "coolbreeze_protocol": {
+      "options": {
+        "tcp": "Modbus TCP (gateway)",
+        "rtu_over_tcp": "Modbus RTU over TCP (raw RS-485 bridge)"
+      }
+    },
+    "word_order": {
+      "options": {
+        "auto": "Auto-detect (defaults to CDAB / word-swapped)",
+        "little": "Little-Endian (CDAB / swap: word — Futura native)",
+        "big": "Big-Endian (ABCD / High word first)"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Jablotron Futura Polling & VarioBreeze Options",
+        "description": "Tune polling behavior, 32-bit word order, default timed mode durations, and VarioBreeze virtual external button/sensor slots.",
+        "data": {
+          "scan_interval": "Poll interval (seconds)",
+          "word_order": "32-bit register word order",
+          "close_after_poll": "Close TCP socket after each poll (for sharing Futura's 1 socket)",
+          "default_boost_duration": "Default Boost duration (seconds, max 7200)",
+          "default_circulation_duration": "Default Circulation duration (seconds, max 7200)",
+          "default_overpressure_duration": "Default Overpressure duration (seconds, max 7200)",
+          "default_night_duration": "Default Night Mode duration (seconds, max 7200)",
+          "default_party_duration": "Default Party Mode duration (seconds, max 28800)",
+          "external_buttons_count": "VarioBreeze External Virtual Button entities to expose (0-8)",
+          "external_sensors_count": "VarioBreeze External Virtual Sensor monitors to expose (0-8)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "climate": {
+      "futura_climate": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "off": "Off",
+              "level_1": "Level 1",
+              "level_2": "Level 2",
+              "level_3": "Level 3",
+              "level_4": "Level 4",
+              "level_5": "Level 5",
+              "auto": "Auto"
+            }
+          },
+          "preset_mode": {
+            "state": {
+              "none": "Normal",
+              "boost": "Boost",
+              "circulation": "Circulation",
+              "overpressure": "Overpressure",
+              "night": "Night",
+              "party": "Party"
+            }
+          }
+        }
+      }
+    },
+    "fan": {
+      "futura_fan": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "auto": "Auto",
+              "boost": "Boost",
+              "circulation": "Circulation",
+              "overpressure": "Overpressure",
+              "night": "Night",
+              "party": "Party"
+            }
+          }
+        }
+      }
+    },
+    "select": {
+      "ventilation_mode": {
+        "state": {
+          "off": "Off",
+          "level_1": "Level 1",
+          "level_2": "Level 2",
+          "level_3": "Level 3",
+          "level_4": "Level 4",
+          "level_5": "Level 5",
+          "auto": "Automatic"
+        }
+      },
+      "humidity_preference": {
+        "state": {
+          "dry": "Dry (25%)",
+          "comfort": "Comfort (50%)",
+          "humid": "Humid (75%)"
+        }
+      },
+      "vzv_cb_priority": {
+        "state": {
+          "temperature": "Temperature",
+          "co2": "CO2"
+        }
+      },
+      "ext_btn_mode": {
+        "state": {
+          "boost": "Zone Boost",
+          "kitchen_hood": "Kitchen Hood"
+        }
+      },
+      "coolbreeze_direct_mode": {
+        "state": {
+          "stop": "Stop",
+          "cool": "Cool",
+          "heat": "Heat"
+        }
+      }
+    }
+  }
+}

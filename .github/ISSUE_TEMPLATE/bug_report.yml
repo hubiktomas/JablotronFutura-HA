@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a bug in Jablotron Futura for Home Assistant
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the issue and expected behavior.
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: "e.g. 2026.1.0"
+    validations:
+      required: true
+  - type: input
+    id: device_info
+    attributes:
+      label: Jablotron Futura model, firmware & modules
+      placeholder: "e.g. Futura L, FW FUA.P.05.00+, CoolBreeze, VarioBreeze, ALFA"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / Logs (redacted)
+      description: Paste relevant Home Assistant logs or downloaded integration diagnostics (remove any personal IPs or credentials).
+      render: text

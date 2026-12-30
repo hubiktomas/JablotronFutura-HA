@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement or support for another Jablotron Futura / CoolBreeze / VarioBreeze capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the Futura model, firmware feature, CoolBreeze/VarioBreeze module, or Home Assistant capability you would like supported.
+    validations:
+      required: true
+  - type: textarea
+    id: register_info
+    attributes:
+      label: Modbus register details or sample output (optional)
+      description: Paste register addresses, types, or output from jablotron_futura.read_registers.
+      render: yaml

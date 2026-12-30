@@ -1,0 +1,181 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Připojit k Jablotron Futura (Modbus TCP)",
+        "description": "Zadejte IP adresu jednotky Jablotron Futura a parametry Modbus TCP (výchozí port 502, Unit ID 1). Futura podporuje pouze 1 aktivní Modbus TCP socket současně.",
+        "data": {
+          "host": "IP adresa nebo hostname jednotky Futura",
+          "port": "Modbus TCP port",
+          "unit_id": "Modbus Unit (Slave) ID",
+          "timeout": "Timeout komunikace (sekundy)",
+          "access_code": "Modbus přístupový kód / uživatelské heslo (volitelné)",
+          "coolbreeze_enabled": "Nastavit také přímé Modbus připojení ke CoolBreeze UTI-INV-485(E) (volitelné)"
+        },
+        "data_description": {
+          "access_code": "Ponechte prázdné, pokud má Futura výchozí user_password (65535 / heslo nepoužito).",
+          "coolbreeze_enabled": "Základní řízení a stav CoolBreeze funguje přímo přes Modbus TCP Futury. Zapněte pouze pokud máte RS-485 převodník přímo k modulu UTI-INV-485(E) pro diagnostiku kompresoru, odmrazování, teploty výměníku a chyb Fujitsu."
+        }
+      },
+      "coolbreeze": {
+        "title": "Přímé připojení CoolBreeze UTI-INV-485(E)",
+        "description": "Nastavte Modbus TCP bránu nebo RS-485-to-TCP převodník připojený k modulu CoolBreeze UTI-INV-485(E) (výchozí adresa slave 5).",
+        "data": {
+          "coolbreeze_host": "IP adresa nebo hostname převodníku",
+          "coolbreeze_port": "TCP port převodníku",
+          "coolbreeze_unit_id": "Modbus adresa UTI-INV-485 (1-247)",
+          "coolbreeze_protocol": "Protokol Modbus rámců",
+          "coolbreeze_allow_control": "Povolit přímý zápis MODE / POWER do invertoru (pokročilé)"
+        },
+        "data_description": {
+          "coolbreeze_allow_control": "Ponechte vypnuté (pouze čtení), pokud CoolBreeze řídí jednotka Futura. Zapněte pouze pro samostatné instalace UTI-INV-485."
+        }
+      },
+      "reconfigure": {
+        "title": "Překonfigurovat Jablotron Futura",
+        "description": "Upravte síťové údaje, přístupový kód nebo přímé připojení CoolBreeze UTI-INV-485(E) se zachováním historie entit.",
+        "data": {
+          "host": "IP adresa nebo hostname jednotky Futura",
+          "port": "Modbus TCP port",
+          "unit_id": "Modbus Unit (Slave) ID",
+          "timeout": "Timeout komunikace (sekundy)",
+          "access_code": "Nový Modbus přístupový kód (ponechte prázdné pro zachování)",
+          "clear_access_code": "Vymazat uložený Modbus přístupový kód",
+          "coolbreeze_enabled": "Nastavit přímé Modbus připojení ke CoolBreeze UTI-INV-485(E)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Nelze se připojit k Jablotron Futura přes Modbus TCP. Zkontrolujte IP, port 502 a ověřte, že jediný TCP socket Futury nedrží jiný klient.",
+      "cannot_connect_coolbreeze": "Nelze vyčíst input registry 0..5 z převodníku CoolBreeze UTI-INV-485(E). Zkontrolujte IP, port, adresu slave (výchozí 5) a protokol TCP vs RTU-over-TCP.",
+      "invalid_access_code": "Přístupový kód musí být celé číslo v rozsahu 0 až 65535.",
+      "invalid_host": "Zadejte platnou IP adresu nebo hostname.",
+      "not_futura": "Zařízení odpovědělo přes Modbus TCP, ale Input registr 0 (fact_device_id) není 39 (Jablotron Futura).",
+      "unknown": "Došlo k neočekávané chybě."
+    },
+    "abort": {
+      "already_configured": "Tato jednotka Jablotron Futura je již nakonfigurována.",
+      "reconfigure_successful": "Překonfigurování bylo úspěšné.",
+      "wrong_device": "Připojené Modbus zařízení neodpovídá jednotce Futura pro tuto integraci."
+    }
+  },
+  "selector": {
+    "coolbreeze_protocol": {
+      "options": {
+        "tcp": "Modbus TCP (brána)",
+        "rtu_over_tcp": "Modbus RTU over TCP (RS-485 převodník)"
+      }
+    },
+    "word_order": {
+      "options": {
+        "auto": "Automatická detekce (výchozí CDAB / prohozená slova)",
+        "little": "Little-Endian (CDAB / swap: word — nativní pro Futuru)",
+        "big": "Big-Endian (ABCD / horní slovo první)"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Nastavení dotazování a VarioBreeze",
+        "description": "Upravte interval dotazování, pořadí 32bitových slov, výchozí délky časovaných režimů a počet externích virtuálních tlačítek/čidel VarioBreeze.",
+        "data": {
+          "scan_interval": "Interval dotazování (sekundy)",
+          "word_order": "Pořadí slov 32bitových registrů",
+          "close_after_poll": "Zavírat TCP socket po každém čtení (pro sdílení 1 socketu Futury)",
+          "default_boost_duration": "Výchozí délka Boost (sekundy, max 7200)",
+          "default_circulation_duration": "Výchozí délka Cirkulace (sekundy, max 7200)",
+          "default_overpressure_duration": "Výchozí délka Přetlak (sekundy, max 7200)",
+          "default_night_duration": "Výchozí délka Nočního režimu (sekundy, max 7200)",
+          "default_party_duration": "Výchozí délka Party režimu (sekundy, max 28800)",
+          "external_buttons_count": "Počet entit externích virtuálních tlačítek VarioBreeze (0-8)",
+          "external_sensors_count": "Počet diagnostických entit externích čidel VarioBreeze (0-8)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "climate": {
+      "futura_climate": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "off": "Vypnuto",
+              "level_1": "Úroveň 1",
+              "level_2": "Úroveň 2",
+              "level_3": "Úroveň 3",
+              "level_4": "Úroveň 4",
+              "level_5": "Úroveň 5",
+              "auto": "Automaticky"
+            }
+          },
+          "preset_mode": {
+            "state": {
+              "none": "Normální",
+              "boost": "Boost",
+              "circulation": "Cirkulace",
+              "overpressure": "Přetlak",
+              "night": "Noc",
+              "party": "Párty"
+            }
+          }
+        }
+      }
+    },
+    "fan": {
+      "futura_fan": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "auto": "Automaticky",
+              "boost": "Boost",
+              "circulation": "Cirkulace",
+              "overpressure": "Přetlak",
+              "night": "Noc",
+              "party": "Párty"
+            }
+          }
+        }
+      }
+    },
+    "select": {
+      "ventilation_mode": {
+        "state": {
+          "off": "Vypnuto",
+          "level_1": "Úroveň 1",
+          "level_2": "Úroveň 2",
+          "level_3": "Úroveň 3",
+          "level_4": "Úroveň 4",
+          "level_5": "Úroveň 5",
+          "auto": "Automaticky"
+        }
+      },
+      "humidity_preference": {
+        "state": {
+          "dry": "Suchá (25 %)",
+          "comfort": "Komfortní (50 %)",
+          "humid": "Vlhká (75 %)"
+        }
+      },
+      "vzv_cb_priority": {
+        "state": {
+          "temperature": "Teplota",
+          "co2": "CO2"
+        }
+      },
+      "ext_btn_mode": {
+        "state": {
+          "boost": "Zónový boost",
+          "kitchen_hood": "Digestoř"
+        }
+      },
+      "coolbreeze_direct_mode": {
+        "state": {
+          "stop": "Stop",
+          "cool": "Chlazení",
+          "heat": "Topení"
+        }
+      }
+    }
+  }
+}

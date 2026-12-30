@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-30
+
+### Added
+- Zero-dependency Home Assistant HACS custom integration for **Jablotron Futura L / M** over **Modbus TCP** (`FU_DOC_TCP_CS40.pdf` v4.00, `FUA.P.05.00+`).
+- Pure-Python `asyncio` Modbus client (`TCP` and `RTU-over-TCP`) with single-socket serialization, write priority preemption, automatic stale-socket reconnect (without unsafe timeout write replay), optional close-after-poll mode, automatic `uint32` word-order detection (`auto` defaulting to Futura's native `CDAB` / `swap: word`, or explicit `little`/`big`), and optional Modbus access code (`HR 900`) re-authentication per TCP session.
+- Strict compliance with Futura data integrity protection (`FUA.P.03.12+`): contiguous block reads with automatic cached atomic sub-block fallback on `ILLEGAL_DATA_ADDRESS` (0x02) for older or minimal firmware variants, plus atomic FC 16 writes for all composite registers.
+- Full **CoolBreeze** support via Futura registers plus optional direct **UTI-INV-485(E)** Modbus telemetry & opt-in control (all 32 Fujitsu error codes and all 41 outdoor unit models from `UTI-INV-485 Modbus 1.13`), with safety guardrails blocking raw writes to `UTI-INV-485` config/permanent-lock registers (`HR 16..31`).
+- Full **VarioBreeze** zone ventilation support: configuration registers (`HR 20..23`), zone identification (`IR 80`), connected supply/exhaust damper and boost button diagnostics (`IR 70..75`), startup slot discovery for **ALFA [1–8]**, **Wall UI [1–3]**, and **Wall CO₂ [1–8]** room sensors with signed temperature offset calibration (`HR 100..197`), plus External Virtual Sensor (`HR 300..375`) and External Virtual Button (`HR 400..473`) controls and actions.
+- Native Home Assistant platforms (`climate`, `fan`, `select`, `switch`, `number`, `button`, `sensor`, `binary_sensor`), downloadable redacted `diagnostics`, Config Flow, Options Flow, Reconfigure Flow (with secret-safe password handling), full English & Czech translations, brand icons (`256×256` & `512×512`), and 7 Home Assistant Actions.

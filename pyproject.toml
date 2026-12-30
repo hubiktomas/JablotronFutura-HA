@@ -1,0 +1,52 @@
+[project]
+name = "jablotron-futura-ha"
+version = "1.0.0"
+description = "Modern zero-dependency Home Assistant HACS custom integration for Jablotron Futura L/M MVHR units with CoolBreeze (including optional direct UTI-INV-485 inverter telemetry) and VarioBreeze zone ventilation over Modbus TCP."
+readme = "README.md"
+license = {text = "AGPL-3.0-only"}
+requires-python = ">=3.12"
+keywords = [
+    "home-assistant",
+    "hacs",
+    "jablotron",
+    "futura",
+    "futura-l",
+    "futura-m",
+    "coolbreeze",
+    "variobreeze",
+    "uti-inv-485",
+    "modbus",
+    "modbus-tcp",
+    "mvhr",
+    "hvac",
+    "ventilation",
+    "heat-recovery",
+    "smart-home",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3 (AGPLv3)",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Home Automation",
+]
+
+[project.urls]
+Homepage = "https://github.com/hubiktomas/JablotronFutura-HA"
+Repository = "https://github.com/hubiktomas/JablotronFutura-HA"
+Issues = "https://github.com/hubiktomas/JablotronFutura-HA/issues"
+Changelog = "https://github.com/hubiktomas/JablotronFutura-HA/blob/master/CHANGELOG.md"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
