@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from tests.ha_stubs import install_stubs
 
@@ -128,17 +130,22 @@ class TestCoordinatorAndServices(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(coord.client.is_connected)
 
             # Service: set_external_sensor (writes HR 300..305 atomically via FC 16, preceded by HR 900 auth)
-            await hass.services.async_call(
-                DOMAIN,
-                SERVICE_SET_EXTERNAL_SENSOR,
-                {
-                    "slot": 1,
-                    "present": True,
-                    "temperature": 21.6,
-                    "humidity": 46,
-                    "floor_temperature": 24.0,
-                },
-            )
+            # Also simulate fresh Linux/HAOS boot uptime (<180s monotonic clock) to verify HR 900 always writes
+            with patch(
+                "custom_components.jablotron_futura.coordinator.time",
+                SimpleNamespace(monotonic=lambda: 12.5),
+            ):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_SET_EXTERNAL_SENSOR,
+                    {
+                        "slot": 1,
+                        "present": True,
+                        "temperature": 21.6,
+                        "humidity": 46,
+                        "floor_temperature": 24.0,
+                    },
+                )
             self.assertEqual(futura_srv.holding_regs[900], 4321)
             self.assertEqual(futura_srv.holding_regs[300], 1)
             self.assertEqual(futura_srv.holding_regs[301], 1 << 2)  # CO2 omitted -> invalid bit 2

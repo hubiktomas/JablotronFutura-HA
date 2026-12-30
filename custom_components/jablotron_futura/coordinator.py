@@ -162,7 +162,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
         self._active_sens_slots: set[int] = set()
         self._active_alfa_slots: set[int] = set()
         self._uti_cfg_regs: list[int] | None = None
-        self._last_auth_ts: float = 0.0
+        self._last_auth_ts: float | None = None
         self._pending_refresh_task: asyncio.Task[None] | None = None
 
         if initial_data is not None:
@@ -463,7 +463,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
         finally:
             if self.close_after_poll:
                 await self.client.async_close()
-                self._last_auth_ts = 0.0
+                self._last_auth_ts = None
 
         # Optional direct CoolBreeze UTI-INV-485(E) polling (resilient: never breaks Futura!)
         cb_inverter = await self._async_poll_coolbreeze_inverter()
@@ -616,9 +616,12 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
         if self.access_code is None:
             return
         if not self.client.is_connected:
-            self._last_auth_ts = 0.0
+            self._last_auth_ts = None
         now = time.monotonic()
-        if now - self._last_auth_ts < _ACCESS_CODE_REFRESH_INTERVAL_S:
+        if (
+            self._last_auth_ts is not None
+            and now - self._last_auth_ts < _ACCESS_CODE_REFRESH_INTERVAL_S
+        ):
             return
         await self.client.async_write_register(HR_ACCESS_CODE, self.access_code)
         self._last_auth_ts = now
@@ -636,14 +639,14 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
             await self._async_ensure_access_code()
             await self.client.async_write_register(address, value)
         except ModbusError as err:
-            self._last_auth_ts = 0.0
+            self._last_auth_ts = None
             raise HomeAssistantError(
                 f"Failed to write Futura holding register {address}: {err}"
             ) from err
         finally:
             if self.close_after_poll:
                 await self.client.async_close()
-                self._last_auth_ts = 0.0
+                self._last_auth_ts = None
 
         self._apply_optimistic(optimistic)
         self._schedule_refresh(delay=refresh_delay)
@@ -661,14 +664,14 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
             await self._async_ensure_access_code()
             await self.client.async_write_registers(address, values)
         except ModbusError as err:
-            self._last_auth_ts = 0.0
+            self._last_auth_ts = None
             raise HomeAssistantError(
                 f"Failed to write Futura holding registers {address}..{address + len(values) - 1}: {err}"
             ) from err
         finally:
             if self.close_after_poll:
                 await self.client.async_close()
-                self._last_auth_ts = 0.0
+                self._last_auth_ts = None
 
         self._apply_optimistic(optimistic)
         self._schedule_refresh(delay=refresh_delay)
@@ -804,7 +807,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
             with suppress(asyncio.CancelledError):
                 await task
         await self.client.async_close()
-        self._last_auth_ts = 0.0
+        self._last_auth_ts = None
         if self.coolbreeze_client is not None:
             await self.coolbreeze_client.async_close()
 
