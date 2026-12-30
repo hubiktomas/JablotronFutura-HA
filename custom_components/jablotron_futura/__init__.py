@@ -397,14 +397,37 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def _handle_trigger_external_button(call: ServiceCall) -> None:
         entry = _resolve_entry(hass, call.data.get(ATTR_ENTRY_ID))
+        coord = entry.runtime_data
         mode_str = str(call.data.get(ATTR_MODE, "boost"))
         mode_raw = EXT_BTN_MODE_OPTION_TO_RAW.get(mode_str, 0)
-        await entry.runtime_data.async_write_external_button(
+        has_duration = ATTR_DURATION in call.data
+        has_active = ATTR_ACTIVE in call.data
+
+        if has_duration:
+            req_duration = max(0, int(call.data[ATTR_DURATION]))
+            req_active = bool(call.data[ATTR_ACTIVE]) if has_active else (req_duration > 0)
+            if req_active and req_duration > 0:
+                # Timed countdown boost: Futura uses HR 402 > 0 with HR 403 = 0
+                timer_s, active = req_duration, False
+            elif req_active:
+                # Continuous hold-ON boost (duration == 0, active == True): HR 403 = 1
+                timer_s, active = 0, True
+            else:
+                # Deactivate (or explicit timer-only write when active=False & duration>0)
+                timer_s, active = req_duration, False
+        elif has_active:
+            # Explicit level-triggered hold-ON / cancel: HR 402 = 0, HR 403 = 1/0
+            timer_s, active = 0, bool(call.data[ATTR_ACTIVE])
+        else:
+            # Neither provided: start default timed boost countdown
+            timer_s, active = coord.preset_durations.boost, False
+
+        await coord.async_write_external_button(
             int(call.data[ATTR_SLOT]),
             present=bool(call.data.get(ATTR_PRESENT, True)),
             mode=mode_raw,
-            timer_s=int(call.data.get(ATTR_DURATION, DEFAULT_BOOST_DURATION)),
-            active=bool(call.data.get(ATTR_ACTIVE, True)),
+            timer_s=timer_s,
+            active=active,
         )
 
     async def _handle_read_registers(call: ServiceCall) -> ServiceResponse:

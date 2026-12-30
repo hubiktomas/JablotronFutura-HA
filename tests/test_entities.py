@@ -202,10 +202,13 @@ class TestAllEntityPlatforms(unittest.IsolatedAsyncioTestCase):
             await sw_map["aa:11:bb:22:cc:33_cooling_enable"].async_turn_off()
             self.assertFalse(sw_map["aa:11:bb:22:cc:33_cooling_enable"].is_on)
             await sw_map["aa:11:bb:22:cc:33_ext_btn_1_active"].async_turn_on()
+            self.assertEqual(futura_srv.holding_regs[402], 0)
             self.assertEqual(futura_srv.holding_regs[403], 1)
+            self.assertTrue(sw_map["aa:11:bb:22:cc:33_ext_btn_1_active"].is_on)
             self.assertEqual(sw_map["aa:11:bb:22:cc:33_ext_btn_1_active"].extra_state_attributes["slot"], 1)
             await sw_map["aa:11:bb:22:cc:33_ext_btn_1_active"].async_turn_off()
             self.assertEqual(futura_srv.holding_regs[403], 0)
+            self.assertFalse(sw_map["aa:11:bb:22:cc:33_ext_btn_1_active"].is_on)
 
             # 5. Numbers (timers, target temp, VZV volumes, ALFA/UI/CO2 offsets, UTI capacity)
             numbers: list = []
@@ -217,8 +220,17 @@ class TestAllEntityPlatforms(unittest.IsolatedAsyncioTestCase):
             await num_map["aa:11:bb:22:cc:33_vzv_boost_volume"].async_set_native_value(95)
             self.assertEqual(num_map["aa:11:bb:22:cc:33_vzv_boost_volume"].native_value, 95.0)
             self.assertEqual(futura_srv.holding_regs[22], 95)
+            # Setting duration writes present=1, timer=1200, active=0 and reflects ON on switch
             await num_map["aa:11:bb:22:cc:33_ext_btn_1_duration"].async_set_native_value(1200)
             self.assertEqual(num_map["aa:11:bb:22:cc:33_ext_btn_1_duration"].native_value, 1200.0)
+            self.assertEqual(
+                (futura_srv.holding_regs[400], futura_srv.holding_regs[402], futura_srv.holding_regs[403]),
+                (1, 1200, 0),
+            )
+            self.assertTrue(sw_map["aa:11:bb:22:cc:33_ext_btn_1_active"].is_on)
+            # Turning switch OFF clears both timer and hold-active
+            await sw_map["aa:11:bb:22:cc:33_ext_btn_1_active"].async_turn_off()
+            self.assertEqual((futura_srv.holding_regs[402], futura_srv.holding_regs[403]), (0, 0))
             await num_map["aa:11:bb:22:cc:33_alfa_1_temp_offset"].async_set_native_value(-1.5)
             self.assertEqual(num_map["aa:11:bb:22:cc:33_alfa_1_temp_offset"].native_value, -1.5)
             self.assertEqual(futura_srv.holding_regs[160], (-15) & 0xFFFF)

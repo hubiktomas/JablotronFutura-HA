@@ -113,7 +113,7 @@ set_external_sensor:
 
 trigger_external_button:
   name: Trigger VarioBreeze External Button
-  description: Activate or deactivate an External Virtual Button slot (HR 400..473, written atomically via FC 16) for VarioBreeze zone boost or kitchen hood extraction (up to 3 hours).
+  description: Activate or deactivate an External Virtual Button slot (HR 400..473, written atomically via FC 16) for VarioBreeze zone boost or kitchen hood extraction. Pass duration > 0 for an automatic countdown timer (HR 402), or active=true with duration=0 (or omitted) for continuous hold-ON boost up to 3 hours (HR 403).
   fields:
     slot:
       name: Button slot (1-8)
@@ -140,9 +140,8 @@ trigger_external_button:
               value: kitchen_hood
     duration:
       name: Duration (seconds)
-      description: Active duration in seconds (0 to 10800 s / 3 hours).
+      description: Countdown boost duration in seconds (1 to 10800 s / 3 hours). Set 0 (or omit) with active=true for continuous hold-ON boost.
       required: false
-      default: 1800
       selector:
         number:
           min: 0
@@ -152,9 +151,8 @@ trigger_external_button:
           mode: box
     active:
       name: Active
-      description: Set true to activate or false to stop the external button.
+      description: Set true to hold boost active (when duration is 0/omitted) or false to stop both hold-ON and timed countdown.
       required: false
-      default: true
       selector:
         boolean:
     present:

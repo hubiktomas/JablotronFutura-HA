@@ -153,7 +153,7 @@ class TestCoordinatorAndServices(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(futura_srv.holding_regs[303], 46)
             self.assertEqual(futura_srv.holding_regs[305], 240)
 
-            # Service: trigger_external_button (writes HR 400..403 atomically via FC 16)
+            # Service: trigger_external_button (timed countdown vs hold-ON vs cancel via FC 16)
             await hass.services.async_call(
                 DOMAIN,
                 SERVICE_TRIGGER_EXTERNAL_BUTTON,
@@ -162,7 +162,21 @@ class TestCoordinatorAndServices(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(futura_srv.holding_regs[400], 1)
             self.assertEqual(futura_srv.holding_regs[401], 1)
             self.assertEqual(futura_srv.holding_regs[402], 2400)
-            self.assertEqual(futura_srv.holding_regs[403], 1)
+            self.assertEqual(futura_srv.holding_regs[403], 0)
+
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_TRIGGER_EXTERNAL_BUTTON,
+                {"slot": 1, "mode": "boost", "active": True},
+            )
+            self.assertEqual((futura_srv.holding_regs[401], futura_srv.holding_regs[402], futura_srv.holding_regs[403]), (0, 0, 1))
+
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_TRIGGER_EXTERNAL_BUTTON,
+                {"slot": 1, "active": False},
+            )
+            self.assertEqual((futura_srv.holding_regs[402], futura_srv.holding_regs[403]), (0, 0))
 
             # Service: set_away with default now..+7d, explicit dates, and clear_away
             await hass.services.async_call(DOMAIN, SERVICE_SET_AWAY, {})

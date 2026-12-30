@@ -246,7 +246,8 @@ class ExternalVirtualButtonSwitch(FuturaEntity, SwitchEntity):
         data = self.futura_data
         if data is None or self._slot not in data.external_buttons:
             return None
-        return data.external_buttons[self._slot].active
+        btn = data.external_buttons[self._slot]
+        return btn.active or btn.timer_s > 0
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -259,23 +260,24 @@ class ExternalVirtualButtonSwitch(FuturaEntity, SwitchEntity):
             "present": btn.present,
             "mode": "kitchen_hood" if btn.mode == 1 else "boost",
             "timer_s": btn.timer_s,
+            "hold_active": btn.active,
         }
 
     async def _async_set_active(self, active: bool) -> None:
+        """Hold zone boost active (`HR 403 = 1`) or stop both hold & countdown (`0`).
+
+        On Futura firmware, `ext_btn_active` (HR 403) and `ext_btn_tm` (HR 402) are
+        separate trigger modes: holding `HR 403 = 1` automatically zeros `HR 402`.
+        Writing `timer_s=0` avoids a transient UI blink on the Duration entity.
+        """
         data = self.futura_data
         btn = data.external_buttons.get(self._slot) if data else None
         mode = btn.mode if btn else 0
-        existing_timer = btn.timer_s if btn else 0
-        timer_s = (
-            (existing_timer or self.coordinator.preset_durations.boost)
-            if active
-            else existing_timer
-        )
         await self.coordinator.async_write_external_button(
             self._slot,
             present=True,
             mode=mode,
-            timer_s=timer_s,
+            timer_s=0,
             active=active,
         )
 

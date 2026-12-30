@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-30
+
+### Changed
+- Aligned VarioBreeze External Virtual Button entities (`HR 400..473`) and `jablotron_futura.trigger_external_button` with verified physical Futura firmware behavior:
+  - `External Button N` switch now uses level-triggered hold-ON (`HR 403 = 1`, `HR 402 = 0`), eliminating the transient `1800 s` blink on the Duration entity, reports `ON` whether triggered by hold-ON or countdown timer, and clears both (`HR 402 = 0`, `HR 403 = 0`) when turned `OFF`.
+  - `External Button N Duration` number writes `[1, mode, seconds, 0]` atomically via FC 16 so typing any duration immediately starts a real countdown boost (even before the switch has been toggled).
+  - `jablotron_futura.trigger_external_button` now uses timed countdown mode (`HR 402 = duration, HR 403 = 0`) whenever `duration > 0`, hold-ON mode (`HR 402 = 0, HR 403 = 1`) when `active: true` without a duration, and cancels both on `active: false`.
+
 ## [1.0.1] - 2026-12-30
 
 ### Fixed

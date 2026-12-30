@@ -48,8 +48,6 @@ from .registers import (
     HR_ALFA_TEMP_CORR_BASE,
     HR_BOOST_TM,
     HR_CIRCULATION_TM,
-    HR_EXT_BTN_BASE,
-    HR_EXT_BTN_STRIDE,
     HR_NIGHT_TM,
     HR_OVERPRESSURE_TM,
     HR_PARTY_TM,
@@ -413,14 +411,18 @@ class ExternalButtonDurationNumber(FuturaEntity, NumberEntity):
         return float(data.external_buttons[self._slot].timer_s)
 
     async def async_set_native_value(self, value: float) -> None:
+        """Start or stop a timed countdown boost (`HR 402`) with `present=1, active=0`."""
         clamped = max(0, min(MAX_EXT_BTN_DURATION, int(round(value))))
-        addr = HR_EXT_BTN_BASE + (self._slot - 1) * HR_EXT_BTN_STRIDE + 2
-
-        def _opt(d: FuturaData) -> None:
-            if self._slot in d.external_buttons:
-                d.external_buttons[self._slot].timer_s = clamped
-
-        await self.coordinator.async_write_register(addr, clamped, optimistic=_opt)
+        data = self.futura_data
+        btn = data.external_buttons.get(self._slot) if data else None
+        mode = btn.mode if btn else 0
+        await self.coordinator.async_write_external_button(
+            self._slot,
+            present=True,
+            mode=mode,
+            timer_s=clamped,
+            active=False,
+        )
 
 
 class PeripheralTempOffsetNumber(FuturaEntity, NumberEntity):
