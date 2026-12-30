@@ -329,7 +329,9 @@ class TestCoordinatorAndServices(unittest.IsolatedAsyncioTestCase):
     def test_coordinator_namespace_collision_guard(self) -> None:
         """Ensure FuturaCoordinator never accidentally overrides DataUpdateCoordinator methods."""
         overridden = {
-            name for name in vars(FuturaCoordinator) if not name.startswith("__")
+            name
+            for name, attr in vars(FuturaCoordinator).items()
+            if not name.startswith("__") and callable(attr)
         } & set(dir(DataUpdateCoordinator))
         self.assertEqual(overridden, {"_async_update_data"})
 

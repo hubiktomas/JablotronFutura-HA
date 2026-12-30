@@ -4,17 +4,12 @@ Contributions, bug reports, and improvements for the Home Assistant integration 
 
 ## Local Development
 
-The test suite runs standalone with Python 3.12+ (no Home Assistant installation required):
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-Run linting with [Ruff](https://docs.astral.sh/ruff/):
+The test suite runs standalone with Python 3.12+ (no Home Assistant Core installation required):
 
 ```bash
 pip install ruff
 ruff check custom_components tests
+python -m unittest discover -s tests -v
 ```
 
 ## Guidelines

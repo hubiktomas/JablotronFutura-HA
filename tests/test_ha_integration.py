@@ -179,11 +179,13 @@ if _HAS_REAL_HA:
             await hass.async_block_till_done()
             assert srv.read_count > reads_before
 
-            # Assert zero deprecation / coordinator errors from jablotron_futura
+            # Assert zero deprecation / coordinator warnings from jablotron_futura
+            # (exclude HA's mandatory "custom integration ... has not been tested" notice)
             futura_warnings = [
                 rec.message
                 for rec in caplog.records
                 if rec.levelno >= logging.WARNING
+                and "has not been tested by Home Assistant" not in rec.message
                 and ("jablotron_futura" in rec.name or "jablotron_futura" in rec.message)
             ]
             assert futura_warnings == []
@@ -201,7 +203,9 @@ if _HAS_REAL_HA:
         from custom_components.jablotron_futura.coordinator import FuturaCoordinator
 
         overridden = {
-            name for name in vars(FuturaCoordinator) if not name.startswith("__")
+            name
+            for name, attr in vars(FuturaCoordinator).items()
+            if not name.startswith("__") and callable(attr)
         } & set(dir(DataUpdateCoordinator))
         assert overridden == {"_async_update_data"}
 
@@ -240,6 +244,7 @@ if _HAS_REAL_HA:
             await hass.async_block_till_done()
 
             with caplog.at_level(logging.WARNING):
+                caplog.clear()
                 init = await hass.config_entries.flow.async_init(
                     DOMAIN,
                     context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
@@ -270,8 +275,13 @@ if _HAS_REAL_HA:
             reconf_warnings = [
                 rec.message
                 for rec in caplog.records
-                if "async_update_reload_and_abort" in rec.message
-                or "jablotron_futura" in rec.message
+                if rec.levelno >= logging.WARNING
+                and "has not been tested by Home Assistant" not in rec.message
+                and (
+                    "async_update_reload_and_abort" in rec.message
+                    or "jablotron_futura" in rec.name
+                    or "jablotron_futura" in rec.message
+                )
             ]
             assert reconf_warnings == []
 

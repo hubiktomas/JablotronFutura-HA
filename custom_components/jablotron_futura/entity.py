@@ -16,7 +16,10 @@ from .const import COOLBREEZE_INVERTER_MANUFACTURER, DOMAIN, MANUFACTURER
 from .coordinator import FuturaConfigEntry, FuturaCoordinator
 from .registers import FuturaData
 
-_SUPPORTS_VIA_DEVICE_ID = "via_device_id" in getattr(DeviceInfo, "__dataclass_fields__", {})
+_SUPPORTS_VIA_DEVICE_ID = (
+    "via_device_id" in getattr(DeviceInfo, "__dataclass_fields__", {})
+    or "via_device_id" in getattr(DeviceInfo, "__annotations__", {})
+)
 
 
 def entry_stable_id(entry: FuturaConfigEntry) -> str:

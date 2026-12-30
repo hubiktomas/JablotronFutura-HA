@@ -648,7 +648,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
         """Return True if a probed UI/CO2/ALFA register block holds a real connected device."""
         if len(regs) < 5:
             return False
-        mb_addr, _opts, co2_raw, temp_raw, humi_raw = regs[0], regs[1], regs[2], regs[3], regs[4]
+        mb_addr, _, co2_raw, temp_raw, humi_raw = regs[0], regs[1], regs[2], regs[3], regs[4]
         if mb_addr not in (0, 0xFFFF):
             return True
         if co2_raw not in (0, 0xFFFF):
