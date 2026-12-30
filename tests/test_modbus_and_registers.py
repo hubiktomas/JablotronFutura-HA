@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import unittest
 
 from tests.ha_stubs import install_stubs
@@ -23,12 +24,15 @@ from custom_components.jablotron_futura.modbus import (  # noqa: E402
     crc16_modbus,
 )
 from custom_components.jablotron_futura.registers import (  # noqa: E402
+    FUT_ERROR_BITS,
     compute_heat_recovery_efficiency,
+    decode_active_bits,
     decode_external_sensor,
     decode_humidity_setpoint,
     decode_int16,
     decode_mac,
     decode_peripheral_input,
+    decode_temp_tenths,
     decode_uint32,
     decode_uti_error,
     decode_uti_firmware,
@@ -149,6 +153,27 @@ class TestRegisterCodecs(unittest.TestCase):
         frame = bytes([0x01, 0x03, 0x00, 0x00, 0x00, 0x0A])
         self.assertEqual(crc16_modbus(frame), 0xCDC5)
 
+    def test_temp_sentinels_and_unknown_fault_bits(self) -> None:
+        # Invalid int16 sentinels 0x7FFF (32767) and 0x8000 (-32768) decode to None
+        self.assertIsNone(decode_temp_tenths(0x7FFF))
+        self.assertIsNone(decode_temp_tenths(0x8000))
+        self.assertEqual(decode_temp_tenths(encode_int16(-99)), -9.9)
+        self.assertIsNone(decode_temp_tenths(encode_int16(-99), extra_sentinels=(-99, -990)))
+        # Unknown high-word error bits must be surfaced instead of silently dropped
+        active = decode_active_bits((1 << 0) | (1 << 25), FUT_ERROR_BITS)
+        self.assertIn("Ambient air temp/humidity sensor error", active)
+        self.assertIn("Unknown flag (bit 25)", active)
+
+    def test_word_order_ignores_error_warning_high_words(self) -> None:
+        srv_lit = build_futura_mock_server(word_order=WORD_ORDER_LITTLE)
+        # Set high-word bits in error/warning registers (CDAB: high word at +1)
+        w0, w1 = encode_uint32(1 << 24, WORD_ORDER_LITTLE)
+        srv_lit.input_regs[18], srv_lit.input_regs[19] = w0, w1
+        srv_lit.input_regs[20], srv_lit.input_regs[21] = w0, w1
+        sys_lit = [srv_lit.input_regs[i] for i in range(22)]
+        bus_lit = [srv_lit.input_regs[i] for i in range(60, 76)]
+        self.assertEqual(detect_word_order(sys_lit, bus_lit), WORD_ORDER_LITTLE)
+
 
 class TestAsyncModbusClient(unittest.IsolatedAsyncioTestCase):
     """End-to-end loopback tests for TCP and RTU-over-TCP framing & data integrity."""
@@ -259,6 +284,146 @@ class TestAsyncModbusClient(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(issubclass(ModbusTimeoutError, ModbusConnectionError))
         finally:
             await client.async_close()
+            await server.stop()
+
+    async def test_cancellation_aborts_socket_tcp_and_rtu(self) -> None:
+        """Cancelling an in-flight read closes the socket so next request never reads stale bytes."""
+        for protocol, unit_id, build_srv in (
+            (PROTOCOL_TCP, 1, lambda: build_futura_mock_server()),
+            (PROTOCOL_RTU_OVER_TCP, 5, lambda: build_uti_mock_server(protocol=PROTOCOL_RTU_OVER_TCP)),
+        ):
+            server = build_srv()
+            server.response_delay_s = 0.25
+            await server.start()
+            client = AsyncModbusClient("127.0.0.1", server.port, unit_id=unit_id, protocol=protocol)
+            try:
+                read_addr, read_cnt = (30, 4) if protocol == PROTOCOL_TCP else (0, 6)
+                task = asyncio.create_task(client.async_read_input_registers(read_addr, read_cnt))
+                await asyncio.sleep(0.05)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                # Socket MUST have been closed synchronously on cancellation
+                self.assertFalse(client.is_connected)
+
+                # Subsequent normal read & write must reconnect cleanly with fresh responses
+                server.response_delay_s = 0.0
+                if protocol == PROTOCOL_TCP:
+                    server.input_regs[30] = encode_int16(123)
+                    vals = await client.async_read_input_registers(30, 4)
+                    self.assertEqual(vals[0], encode_int16(123))
+                    await client.async_write_register(10, 215)
+                    self.assertEqual(server.holding_regs[10], 215)
+                else:
+                    server.input_regs[1] = 22
+                    vals = await client.async_read_input_registers(0, 6)
+                    self.assertEqual(vals[1], 22)
+                    await client.async_write_register(1, 20)
+                    self.assertEqual(server.holding_regs[1], 20)
+            finally:
+                await client.async_close()
+                await server.stop()
+                await asyncio.sleep(0.05)
+
+    async def test_wire_corruption_bad_crc_bad_txid_and_truncated_eof(self) -> None:
+        """Corrupted RTU CRC, mismatched TCP tx_id, and truncated EOF are rejected safely."""
+        tcp_srv = build_futura_mock_server()
+        rtu_srv = build_uti_mock_server(protocol=PROTOCOL_RTU_OVER_TCP)
+        await tcp_srv.start()
+        await rtu_srv.start()
+        tcp_client = AsyncModbusClient("127.0.0.1", tcp_srv.port, unit_id=1, protocol=PROTOCOL_TCP)
+        rtu_client = AsyncModbusClient(
+            "127.0.0.1", rtu_srv.port, unit_id=5, protocol=PROTOCOL_RTU_OVER_TCP
+        )
+        try:
+            # 1. Mismatched TCP transaction ID raises ModbusProtocolError and does NOT retry write
+            await tcp_client.async_connect()
+            tcp_srv.wrong_next_tcp_tx_id = True
+            with self.assertRaises(ModbusProtocolError):
+                await tcp_client.async_write_register(10, 225)
+            # Write was NOT retried on protocol error
+            self.assertEqual(len(tcp_srv.write_log), 1)
+            # Next read reconnects cleanly and succeeds
+            regs = await tcp_client.async_read_input_registers(30, 4)
+            self.assertEqual(regs[0], 25)
+
+            # 2. Truncated mid-frame TCP EOF triggers automatic reconnect on read and succeeds
+            tcp_srv.truncate_next_response_bytes = 4
+            regs2 = await tcp_client.async_read_input_registers(30, 4)
+            self.assertEqual(regs2[0], 25)
+
+            # 3. Single transient RTU CRC glitch reconnects & recovers on read;
+            #    persistent CRC corruption (2 frames) raises ModbusProtocolError
+            await rtu_client.async_connect()
+            err_before = rtu_client.metrics.errors
+            rtu_srv.corrupt_rtu_crc_count = 1
+            ir = await rtu_client.async_read_input_registers(0, 6)
+            self.assertEqual(ir[1], 18)
+            self.assertEqual(rtu_client.metrics.errors, err_before + 1)
+
+            rtu_srv.corrupt_rtu_crc_count = 2
+            with self.assertRaises(ModbusProtocolError):
+                await rtu_client.async_read_input_registers(0, 6)
+            ir2 = await rtu_client.async_read_input_registers(0, 6)
+            self.assertEqual(ir2[1], 18)
+        finally:
+            await tcp_client.async_close()
+            await rtu_client.async_close()
+            await tcp_srv.stop()
+            await rtu_srv.stop()
+
+    async def test_timed_out_write_never_replayed_on_wire(self) -> None:
+        """A timed-out Modbus write MUST raise ModbusTimeoutError and NEVER retry on the wire."""
+        server = build_futura_mock_server()
+        await server.start()
+        client = AsyncModbusClient(
+            "127.0.0.1", server.port, unit_id=1, protocol=PROTOCOL_TCP, timeout=0.1
+        )
+        try:
+            await client.async_connect()
+            server.drop_next_write_response_s = 0.3
+            with self.assertRaises(ModbusTimeoutError):
+                await client.async_write_register(10, 235)
+            # Socket closed after timeout, and write was sent ONLY ONCE (zero replay)
+            self.assertFalse(client.is_connected)
+            self.assertEqual(len(server.write_log), 1)
+        finally:
+            await client.async_close()
+            await server.stop()
+            await asyncio.sleep(0.05)
+
+    async def test_write_priority_preempts_inflight_multi_block_poll(self) -> None:
+        """An interactive write preempts a multi-block coordinator poll cleanly via async_yield_to_writes."""
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.core import HomeAssistant
+
+        from custom_components.jablotron_futura.coordinator import FuturaCoordinator
+
+        server = build_futura_mock_server()
+        server.response_delay_s = 0.025
+        await server.start()
+        hass = HomeAssistant()
+        entry = ConfigEntry(entry_id="e_prio", unique_id="aa:11:bb:22:cc:33")
+        client = AsyncModbusClient("127.0.0.1", server.port, unit_id=1, protocol=PROTOCOL_TCP)
+        coord = FuturaCoordinator(hass, entry, client)
+        try:
+            order: list[str] = []
+
+            async def _run_poll() -> None:
+                await coord.async_fetch_snapshot()
+                order.append("poll_done")
+
+            async def _run_write() -> None:
+                await asyncio.sleep(0.015)
+                await client.async_write_register(10, 240)
+                order.append("write_done")
+
+            await asyncio.gather(_run_poll(), _run_write())
+            # Write MUST finish before the multi-block poll finishes (preemption works)
+            self.assertEqual(order, ["write_done", "poll_done"])
+            self.assertEqual(server.holding_regs[10], 240)
+        finally:
+            await coord.async_shutdown_clients()
             await server.stop()
 
 

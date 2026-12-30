@@ -6,6 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -17,6 +18,7 @@ from homeassistant.const import (
     UnitOfVolumeFlowRate,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
@@ -63,6 +65,8 @@ from .registers import (
     encode_int16,
 )
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True)
 class _NumberSpec:
@@ -81,6 +85,14 @@ class _NumberSpec:
     device_class: NumberDeviceClass | None = None
     entity_category: EntityCategory | None = None
     mode: NumberMode = NumberMode.BOX
+    available_fn: Callable[[FuturaData], bool] | None = None
+
+
+def _require_finite(value: float, label: str) -> float:
+    val = float(value)
+    if not math.isfinite(val):
+        raise ServiceValidationError(f"{label} must be a finite number, got {value}")
+    return val
 
 
 def _set_num(attr: str, as_int: bool = True) -> Callable[[FuturaData, float], None]:
@@ -239,10 +251,17 @@ async def async_setup_entry(
                             step=5,
                             unit=UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR,
                             device_class=NumberDeviceClass.VOLUME_FLOW_RATE,
-                            getter=lambda d: float(d.vzv_boost_volume_per_run),
+                            getter=lambda d: (
+                                float(d.vzv_boost_volume_per_run)
+                                if d.vzv_boost_volume_per_run is not None
+                                else None
+                            ),
                             setter=_set_num("vzv_boost_volume_per_run"),
                             icon="mdi:weather-windy",
                             entity_category=EntityCategory.CONFIG,
+                            available_fn=lambda d: (
+                                d.vzv_available and d.vzv_boost_volume_per_run is not None
+                            ),
                         ),
                     ),
                     FuturaHoldingNumber(
@@ -258,10 +277,17 @@ async def async_setup_entry(
                             step=5,
                             unit=UnitOfVolumeFlowRate.CUBIC_METERS_PER_HOUR,
                             device_class=NumberDeviceClass.VOLUME_FLOW_RATE,
-                            getter=lambda d: float(d.vzv_kitchenhood_boost_volume),
+                            getter=lambda d: (
+                                float(d.vzv_kitchenhood_boost_volume)
+                                if d.vzv_kitchenhood_boost_volume is not None
+                                else None
+                            ),
                             setter=_set_num("vzv_kitchenhood_boost_volume"),
                             icon="mdi:stove",
                             entity_category=EntityCategory.CONFIG,
+                            available_fn=lambda d: (
+                                d.vzv_available and d.vzv_kitchenhood_boost_volume is not None
+                            ),
                         ),
                     ),
                 ]
@@ -270,58 +296,72 @@ async def async_setup_entry(
             entities.append(ExternalButtonDurationNumber(entry, coordinator, vzv_info, slot))
 
     # Temperature calibration offsets for connected Wall UI, CO2 Sensors, and ALFA controllers
-    for slot, reading in sorted(data.ui_controllers.items()):
-        ui_info = build_peripheral_device_info(entry, "ui", slot, reading.modbus_address)
-        entities.append(
-            PeripheralTempOffsetNumber(
-                entry,
-                coordinator,
-                ui_info,
-                kind="ui",
-                slot=slot,
-                register=HR_UI_TEMP_CORR_BASE + (slot - 1) * HR_UI_TEMP_CORR_STRIDE,
-                ntc=False,
-            )
-        )
+    known_peripherals: set[tuple[str, int]] = set()
 
-    for slot, reading in sorted(data.co2_sensors.items()):
-        sens_info = build_peripheral_device_info(entry, "sensor", slot, reading.modbus_address)
-        entities.append(
-            PeripheralTempOffsetNumber(
-                entry,
-                coordinator,
-                sens_info,
-                kind="sensor",
-                slot=slot,
-                register=HR_SENS_TEMP_CORR_BASE + (slot - 1) * HR_SENS_TEMP_CORR_STRIDE,
-                ntc=False,
+    def _discover_peripheral_numbers(snapshot: FuturaData) -> list[NumberEntity]:
+        new_entities: list[NumberEntity] = []
+        for slot, reading in sorted(snapshot.ui_controllers.items()):
+            if ("ui", slot) in known_peripherals:
+                continue
+            known_peripherals.add(("ui", slot))
+            ui_info = build_peripheral_device_info(entry, "ui", slot, reading.modbus_address)
+            new_entities.append(
+                PeripheralTempOffsetNumber(
+                    entry,
+                    coordinator,
+                    ui_info,
+                    kind="ui",
+                    slot=slot,
+                    register=HR_UI_TEMP_CORR_BASE + (slot - 1) * HR_UI_TEMP_CORR_STRIDE,
+                    ntc=False,
+                )
             )
-        )
+        for slot, reading in sorted(snapshot.co2_sensors.items()):
+            if ("sensor", slot) in known_peripherals:
+                continue
+            known_peripherals.add(("sensor", slot))
+            sens_info = build_peripheral_device_info(entry, "sensor", slot, reading.modbus_address)
+            new_entities.append(
+                PeripheralTempOffsetNumber(
+                    entry,
+                    coordinator,
+                    sens_info,
+                    kind="sensor",
+                    slot=slot,
+                    register=HR_SENS_TEMP_CORR_BASE + (slot - 1) * HR_SENS_TEMP_CORR_STRIDE,
+                    ntc=False,
+                )
+            )
+        for slot, reading in sorted(snapshot.alfa_controllers.items()):
+            if ("alfa", slot) in known_peripherals:
+                continue
+            known_peripherals.add(("alfa", slot))
+            alfa_info = build_peripheral_device_info(entry, "alfa", slot, reading.modbus_address)
+            new_entities.append(
+                PeripheralTempOffsetNumber(
+                    entry,
+                    coordinator,
+                    alfa_info,
+                    kind="alfa",
+                    slot=slot,
+                    register=HR_ALFA_TEMP_CORR_BASE + (slot - 1) * HR_ALFA_CORR_STRIDE,
+                    ntc=False,
+                )
+            )
+            new_entities.append(
+                PeripheralTempOffsetNumber(
+                    entry,
+                    coordinator,
+                    alfa_info,
+                    kind="alfa",
+                    slot=slot,
+                    register=HR_ALFA_NTC_CORR_BASE + (slot - 1) * HR_ALFA_CORR_STRIDE,
+                    ntc=True,
+                )
+            )
+        return new_entities
 
-    for slot, reading in sorted(data.alfa_controllers.items()):
-        alfa_info = build_peripheral_device_info(entry, "alfa", slot, reading.modbus_address)
-        entities.append(
-            PeripheralTempOffsetNumber(
-                entry,
-                coordinator,
-                alfa_info,
-                kind="alfa",
-                slot=slot,
-                register=HR_ALFA_TEMP_CORR_BASE + (slot - 1) * HR_ALFA_CORR_STRIDE,
-                ntc=False,
-            )
-        )
-        entities.append(
-            PeripheralTempOffsetNumber(
-                entry,
-                coordinator,
-                alfa_info,
-                kind="alfa",
-                slot=slot,
-                register=HR_ALFA_NTC_CORR_BASE + (slot - 1) * HR_ALFA_CORR_STRIDE,
-                ntc=True,
-            )
-        )
+    entities.extend(_discover_peripheral_numbers(data))
 
     # Optional direct CoolBreeze UTI-INV-485(E) capacity setpoint
     if coordinator.coolbreeze_client is not None and coordinator.coolbreeze_allow_control:
@@ -329,6 +369,16 @@ async def async_setup_entry(
         entities.append(CoolBreezeCapacityNumber(entry, coordinator, cb_info))
 
     async_add_entities(entities)
+
+    def _on_coordinator_update() -> None:
+        snap = coordinator.data
+        if snap is None:
+            return
+        added = _discover_peripheral_numbers(snap)
+        if added:
+            async_add_entities(added)
+
+    entry.async_on_unload(coordinator.async_add_listener(_on_coordinator_update))
 
 
 class FuturaHoldingNumber(FuturaEntity, NumberEntity):
@@ -360,12 +410,22 @@ class FuturaHoldingNumber(FuturaEntity, NumberEntity):
             self._attr_device_class = spec.device_class
 
     @property
+    def available(self) -> bool:
+        data = self.futura_data
+        if not super().available or data is None:
+            return False
+        if self._spec.available_fn is not None:
+            return self._spec.available_fn(data)
+        return True
+
+    @property
     def native_value(self) -> float | None:
         data = self.futura_data
         return self._spec.getter(data) if data else None
 
     async def async_set_native_value(self, value: float) -> None:
-        clamped = max(self._spec.min_value, min(self._spec.max_value, float(value)))
+        finite_val = _require_finite(value, self._spec.name)
+        clamped = max(self._spec.min_value, min(self._spec.max_value, finite_val))
         scaled = int(round(clamped * self._spec.scale))
         raw = encode_int16(scaled) if self._spec.signed else (scaled & 0xFFFF)
         await self.coordinator.async_write_register(
@@ -412,7 +472,8 @@ class ExternalButtonDurationNumber(FuturaEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         """Start or stop a timed countdown boost (`HR 402`) with `present=1, active=0`."""
-        clamped = max(0, min(MAX_EXT_BTN_DURATION, int(round(value))))
+        finite_val = _require_finite(value, f"External Button {self._slot} Duration")
+        clamped = max(0, min(MAX_EXT_BTN_DURATION, int(round(finite_val))))
         data = self.futura_data
         btn = data.external_buttons.get(self._slot) if data else None
         mode = btn.mode if btn else 0
@@ -470,6 +531,15 @@ class PeripheralTempOffsetNumber(FuturaEntity, NumberEntity):
         return data.alfa_controllers
 
     @property
+    def available(self) -> bool:
+        data = self.futura_data
+        return (
+            super().available
+            and data is not None
+            and self._slot in self._get_collection(data)
+        )
+
+    @property
     def native_value(self) -> float | None:
         data = self.futura_data
         if data is None:
@@ -480,7 +550,8 @@ class PeripheralTempOffsetNumber(FuturaEntity, NumberEntity):
         return reading.ntc_temp_correction_c if self._ntc else reading.temp_correction_c
 
     async def async_set_native_value(self, value: float) -> None:
-        clamped = round(max(MIN_TEMP_CORR, min(MAX_TEMP_CORR, float(value))), 1)
+        finite_val = _require_finite(value, "Temperature offset")
+        clamped = round(max(MIN_TEMP_CORR, min(MAX_TEMP_CORR, finite_val)), 1)
         raw = encode_int16(int(round(clamped * 10.0)))
 
         def _opt(d: FuturaData) -> None:
@@ -534,7 +605,8 @@ class CoolBreezeCapacityNumber(FuturaEntity, NumberEntity):
         return float(val)
 
     async def async_set_native_value(self, value: float) -> None:
-        clamped = max(0, min(30, int(round(value))))
+        finite_val = _require_finite(value, "Inverter demanded capacity")
+        clamped = max(0, min(30, int(round(finite_val))))
 
         def _opt(d: FuturaData) -> None:
             if d.coolbreeze_inverter is not None:

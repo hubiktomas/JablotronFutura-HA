@@ -35,16 +35,19 @@ from .registers import (
     FuturaData,
 )
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True)
 class _SwitchSpec:
     key: str
     name: str
     register: int
-    getter: Callable[[FuturaData], bool]
+    getter: Callable[[FuturaData], bool | None]
     setter: Callable[[FuturaData, bool], None]
     icon: str
     entity_category: EntityCategory | None = None
+    available_fn: Callable[[FuturaData], bool] | None = None
 
 
 def _set_attr(attr: str) -> Callable[[FuturaData, bool], None]:
@@ -167,6 +170,9 @@ async def async_setup_entry(
                         setter=_set_attr("vzv_kitchenhood_normally_open"),
                         icon="mdi:stove",
                         entity_category=EntityCategory.CONFIG,
+                        available_fn=lambda d: (
+                            d.vzv_available and d.vzv_kitchenhood_normally_open is not None
+                        ),
                     ),
                 )
             )
@@ -198,6 +204,15 @@ class FuturaHoldingSwitch(FuturaEntity, SwitchEntity):
             icon=spec.icon,
             entity_category=spec.entity_category,
         )
+
+    @property
+    def available(self) -> bool:
+        data = self.futura_data
+        if not super().available or data is None:
+            return False
+        if self._spec.available_fn is not None:
+            return self._spec.available_fn(data)
+        return True
 
     @property
     def is_on(self) -> bool | None:

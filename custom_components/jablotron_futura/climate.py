@@ -6,6 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -16,7 +17,7 @@ from homeassistant.components.climate import (
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
@@ -30,19 +31,16 @@ from .const import (
 from .coordinator import FuturaConfigEntry, FuturaCoordinator
 from .entity import FuturaEntity, build_hub_device_info
 from .registers import (
-    HR_BOOST_TM,
-    HR_CIRCULATION_TM,
     HR_COOLING_ENABLE,
     HR_HEATING_ENABLE,
     HR_HUMI_SET,
-    HR_NIGHT_TM,
-    HR_OVERPRESSURE_TM,
-    HR_PARTY_TM,
     HR_TEMP_SET,
     HR_VENTILATION,
     FuturaData,
     encode_humidity_setpoint,
 )
+
+PARALLEL_UPDATES = 0
 
 try:
     from homeassistant.components.climate import ClimateServiceArgument
@@ -162,7 +160,7 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
         data = self.futura_data
         if data is None:
             return None
-        return VENTILATION_RAW_TO_OPTION.get(data.ventilation_level, "auto")
+        return VENTILATION_RAW_TO_OPTION.get(data.ventilation_level)
 
     @property
     def preset_mode(self) -> str | None:
@@ -204,7 +202,21 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
         data = self.futura_data
         if data is None:
             return None
-        if data.ventilation_level == VENTILATION_OFF and not data.mode_bit(8):
+        has_airflow = (
+            (data.air_flow is not None and data.air_flow > 0)
+            or (data.fan_rpm_supply is not None and data.fan_rpm_supply > 0)
+            or (data.fan_rpm_exhaust is not None and data.fan_rpm_exhaust > 0)
+        )
+        airflow_unknown = (
+            data.air_flow is None
+            and data.fan_rpm_supply is None
+            and data.fan_rpm_exhaust is None
+        )
+        if (
+            data.ventilation_level == VENTILATION_OFF
+            and self.preset_mode == PRESET_NONE
+            and not has_airflow
+        ):
             return HVACAction.OFF
         inv = data.coolbreeze_inverter
         if inv is not None and inv.compressor_running:
@@ -223,7 +235,7 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
             and data.temp_fresh <= min(data.temp_indoor - 1.5, data.temp_ambient - 1.0)
         ):
             return HVACAction.COOLING
-        if (data.air_flow is not None and data.air_flow > 0) or data.mode_bit(8):
+        if has_airflow or (airflow_unknown and data.ventilation_level > VENTILATION_OFF):
             return HVACAction.FAN
         return HVACAction.IDLE
 
@@ -233,7 +245,10 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
             await self.async_set_hvac_mode(kwargs[_ATTR_HVAC_MODE])
         if ATTR_TEMPERATURE not in kwargs:
             return
-        temp = max(MIN_TARGET_TEMP, min(MAX_TARGET_TEMP, float(kwargs[ATTR_TEMPERATURE])))
+        temp_in = float(kwargs[ATTR_TEMPERATURE])
+        if not math.isfinite(temp_in):
+            raise ServiceValidationError(f"Target temperature must be finite, got {temp_in}")
+        temp = max(MIN_TARGET_TEMP, min(MAX_TARGET_TEMP, temp_in))
         raw = int(round(temp * 10.0))
 
         def _opt(d: FuturaData) -> None:
@@ -243,9 +258,12 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
 
     async def async_set_humidity(self, humidity: int) -> None:
         """Snap requested humidity to Dry (25%), Comfort (50%), or Humid (75%) on HR 11."""
+        humi_in = float(humidity)
+        if not math.isfinite(humi_in):
+            raise ServiceValidationError(f"Target humidity must be finite, got {humidity}")
         data = self.futura_data
         uses_tenths = data.target_humidity_uses_tenths if data else True
-        target_pct = 25 if humidity <= 37 else (50 if humidity <= 62 else 75)
+        target_pct = 25 if humi_in <= 37 else (50 if humi_in <= 62 else 75)
         raw = encode_humidity_setpoint(target_pct, uses_tenths=uses_tenths)
 
         def _opt(d: FuturaData) -> None:
@@ -265,51 +283,13 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
         await self.coordinator.async_write_register(HR_VENTILATION, raw, optimistic=_opt)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        """Start or cancel timed modes via HR 1..5."""
+        """Start or cancel timed modes via HR 1..5 using the shared coordinator helper."""
         if preset_mode not in self.preset_modes:
             raise HomeAssistantError(f"Unsupported preset mode: {preset_mode}")
-        durs = self.coordinator.preset_durations
         if preset_mode == PRESET_NONE:
-            def _opt_clear(d: FuturaData) -> None:
-                d.boost_timer_s = 0
-                d.circulation_timer_s = 0
-                d.overpressure_timer_s = 0
-                d.night_timer_s = 0
-                d.party_timer_s = 0
-                d.mode_mask &= ~((1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6))
-
-            await self.coordinator.async_write_registers(
-                HR_BOOST_TM, [0, 0, 0, 0, 0], optimistic=_opt_clear
-            )
+            await self.coordinator.async_cancel_timed_modes()
             return
-
-        mapping: dict[str, tuple[int, int, str, int]] = {
-            PRESET_BOOST: (HR_BOOST_TM, durs.boost, "boost_timer_s", 0),
-            PRESET_CIRCULATION: (HR_CIRCULATION_TM, durs.circulation, "circulation_timer_s", 1),
-            PRESET_OVERPRESSURE: (
-                HR_OVERPRESSURE_TM,
-                durs.overpressure,
-                "overpressure_timer_s",
-                3,
-            ),
-            PRESET_NIGHT: (HR_NIGHT_TM, durs.night, "night_timer_s", 6),
-            PRESET_PARTY: (HR_PARTY_TM, durs.party, "party_timer_s", 5),
-        }
-        addr, duration, field_name, bit = mapping[preset_mode]
-        values = [0, 0, 0, 0, 0]
-        values[addr - HR_BOOST_TM] = duration
-
-        def _opt(d: FuturaData) -> None:
-            d.boost_timer_s = 0
-            d.circulation_timer_s = 0
-            d.overpressure_timer_s = 0
-            d.night_timer_s = 0
-            d.party_timer_s = 0
-            d.mode_mask &= ~((1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6))
-            setattr(d, field_name, duration)
-            d.mode_mask |= 1 << bit
-
-        await self.coordinator.async_write_registers(HR_BOOST_TM, values, optimistic=_opt)
+        await self.coordinator.async_start_timed_mode(preset_mode, exclusive=True)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set HVAC mode by coordinating HR 0 (`func_ventilation`) and HR 15..16."""
@@ -367,15 +347,4 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
 
     async def async_turn_off(self) -> None:
         """Turn ventilation off and cancel any active timed preset (HR 0..5 = 0)."""
-        def _opt(d: FuturaData) -> None:
-            d.ventilation_level = VENTILATION_OFF
-            d.boost_timer_s = 0
-            d.circulation_timer_s = 0
-            d.overpressure_timer_s = 0
-            d.night_timer_s = 0
-            d.party_timer_s = 0
-            d.mode_mask &= ~((1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6))
-
-        await self.coordinator.async_write_registers(
-            HR_VENTILATION, [VENTILATION_OFF, 0, 0, 0, 0, 0], optimistic=_opt
-        )
+        await self.coordinator.async_turn_off_ventilation()

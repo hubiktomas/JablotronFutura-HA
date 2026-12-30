@@ -162,6 +162,7 @@ class FuturaEntity(CoordinatorEntity[FuturaCoordinator]):
         device_info: DeviceInfo,
         icon: str | None = None,
         entity_category: EntityCategory | None = None,
+        enabled_default: bool = True,
     ) -> None:
         super().__init__(coordinator)
         self._entry = entry
@@ -172,6 +173,8 @@ class FuturaEntity(CoordinatorEntity[FuturaCoordinator]):
             self._attr_icon = icon
         if entity_category is not None:
             self._attr_entity_category = entity_category
+        if not enabled_default:
+            self._attr_entity_registry_enabled_default = False
 
     @property
     def futura_data(self) -> FuturaData | None:

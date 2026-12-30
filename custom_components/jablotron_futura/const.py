@@ -50,6 +50,7 @@ CONF_DEFAULT_NIGHT_DURATION = "default_night_duration"
 CONF_DEFAULT_PARTY_DURATION = "default_party_duration"
 CONF_EXTERNAL_BUTTONS_COUNT = "external_buttons_count"
 CONF_EXTERNAL_SENSORS_COUNT = "external_sensors_count"
+CONF_ALLOW_RAW_WRITES = "allow_raw_writes"
 
 # Optional direct CoolBreeze UTI-INV-485(E) module keys
 CONF_COOLBREEZE_ENABLED = "coolbreeze_enabled"
@@ -84,6 +85,8 @@ DEFAULT_PARTY_DURATION = 14400  # 4 h (max 28800 s)
 
 DEFAULT_EXTERNAL_BUTTONS_COUNT = 0
 DEFAULT_EXTERNAL_SENSORS_COUNT = 0
+DEFAULT_ALLOW_RAW_WRITES = False
+MIN_SCAN_INTERVAL = 5
 
 DEFAULT_COOLBREEZE_PORT = 502
 DEFAULT_COOLBREEZE_UNIT_ID = 5  # Factory default in UTI-INV-485 Modbus 1.13

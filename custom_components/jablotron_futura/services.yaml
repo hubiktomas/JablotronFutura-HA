@@ -3,36 +3,38 @@ set_away:
   description: Schedule Jablotron Futura Away mode (writes func_away_begin HR 6-7 and func_away_end HR 8-9 atomically via FC 16). Defaults to now through +7 days when omitted.
   fields:
     start:
-      name: Start time (local)
-      description: Local start datetime (ISO format or Unix timestamp). Defaults to current local time if omitted.
+      name: Start time
+      description: Start datetime (ISO format with or without timezone, or standard Unix epoch seconds; converted to Home Assistant local time). Defaults to current local time if omitted.
       required: false
       example: "2026-12-30T08:00:00"
       selector:
         datetime:
     end:
-      name: End time (local)
-      description: Local end datetime (ISO format or Unix timestamp). Defaults to 7 days after start time if omitted.
+      name: End time
+      description: End datetime (ISO format with or without timezone, or standard Unix epoch seconds; converted to Home Assistant local time). Must be in the future and after start. Defaults to 7 days after start if omitted.
       required: false
       example: "2027-01-05T18:00:00"
       selector:
         datetime:
     entry_id:
-      name: Config entry ID
-      description: Optional config entry ID when multiple Futura units are configured.
+      name: Config entry
+      description: Target Jablotron Futura hub (required when multiple Futura units are configured).
       required: false
       selector:
-        text:
+        config_entry:
+          integration: jablotron_futura
 
 clear_away:
   name: Clear Away / Vacation Schedule
   description: Disable Away mode by writing 0 to func_away_begin (HR 6-7) and func_away_end (HR 8-9) atomically via FC 16.
   fields:
     entry_id:
-      name: Config entry ID
-      description: Optional config entry ID when multiple Futura units are configured.
+      name: Config entry
+      description: Target Jablotron Futura hub (required when multiple Futura units are configured).
       required: false
       selector:
-        text:
+        config_entry:
+          integration: jablotron_futura
 
 set_external_sensor:
   name: Set VarioBreeze External Sensor
@@ -105,11 +107,12 @@ set_external_sensor:
           unit_of_measurement: "°C"
           mode: box
     entry_id:
-      name: Config entry ID
-      description: Optional config entry ID when multiple Futura units are configured.
+      name: Config entry
+      description: Target Jablotron Futura hub (required when multiple Futura units are configured).
       required: false
       selector:
-        text:
+        config_entry:
+          integration: jablotron_futura
 
 trigger_external_button:
   name: Trigger VarioBreeze External Button
@@ -163,15 +166,16 @@ trigger_external_button:
       selector:
         boolean:
     entry_id:
-      name: Config entry ID
-      description: Optional config entry ID when multiple Futura units are configured.
+      name: Config entry
+      description: Target Jablotron Futura hub (required when multiple Futura units are configured).
       required: false
       selector:
-        text:
+        config_entry:
+          integration: jablotron_futura
 
 read_registers:
-  name: Read Raw Modbus Registers
-  description: Read contiguous input (FC 04) or holding (FC 03) registers directly from Futura or optional CoolBreeze UTI-INV-485 and return their unsigned 16-bit values.
+  name: Read Raw Modbus Registers (Admin)
+  description: Admin-only diagnostic action to read contiguous input (FC 04) or holding (FC 03) registers directly from Futura or optional CoolBreeze UTI-INV-485 and return their unsigned 16-bit values.
   fields:
     address:
       name: Start address
@@ -220,15 +224,16 @@ read_registers:
             - label: CoolBreeze (UTI-INV-485)
               value: coolbreeze
     entry_id:
-      name: Config entry ID
-      description: Optional config entry ID when multiple Futura units are configured.
+      name: Config entry
+      description: Target Jablotron Futura hub (required when multiple Futura units are configured).
       required: false
       selector:
-        text:
+        config_entry:
+          integration: jablotron_futura
 
 write_registers:
-  name: Write Raw Modbus Holding Registers
-  description: Write one (FC 06) or multiple contiguous (FC 16) holding registers to Futura or (when enabled) direct CoolBreeze UTI-INV-485.
+  name: Write Raw Modbus Holding Registers (Admin)
+  description: Admin-only advanced action to write one (FC 06) or multiple contiguous (FC 16) holding registers. Requires 'Allow raw Modbus register writes' in integration Options for Futura (HR 900..999 and split uint32 away writes are always blocked). Direct CoolBreeze writes require CoolBreeze control enabled, are restricted to HR 0..1, and enforce all compressor safety interlocks.
   fields:
     address:
       name: Start address
@@ -261,19 +266,21 @@ write_registers:
             - label: CoolBreeze (UTI-INV-485)
               value: coolbreeze
     entry_id:
-      name: Config entry ID
-      description: Optional config entry ID when multiple Futura units are configured.
+      name: Config entry
+      description: Target Jablotron Futura hub (required when multiple Futura units are configured).
       required: false
       selector:
-        text:
+        config_entry:
+          integration: jablotron_futura
 
 refresh:
   name: Refresh Data
   description: Immediately poll Jablotron Futura (and optional direct CoolBreeze UTI-INV-485) outside the regular scan interval.
   fields:
     entry_id:
-      name: Config entry ID
-      description: Optional config entry ID when multiple Futura units are configured.
+      name: Config entry
+      description: Target Jablotron Futura hub (required when multiple Futura units are configured).
       required: false
       selector:
-        text:
+        config_entry:
+          integration: jablotron_futura

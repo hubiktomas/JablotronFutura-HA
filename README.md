@@ -29,7 +29,7 @@ Modern, **100% local, zero-dependency Home Assistant HACS Custom Integration** f
 - [Home Assistant Actions (Services)](#home-assistant-actions-services)
 - [Automation & Dashboard Snippets](#automation--dashboard-snippets)
 - [Edge Cases, Protocol Notes & Troubleshooting](#edge-cases-protocol-notes--troubleshooting)
-- [Security Best Practices](#security-best-practices)
+- [Security Best Practices & Limitations](#security-best-practices--limitations)
 - [Development & Testing](#development--testing)
 - [Related Keywords & Ecosystem](#related-keywords--ecosystem)
 - [License](#license)
@@ -56,7 +56,7 @@ flowchart LR
 - **Automatic Hardware & Room Sensor Discovery**:
   - Reads `fut_config` (`IR 15`), `mbdev_connected_*` (`IR 66–75`), and probes all Wall UI [1–3], Wall CO₂ [1–8], and ALFA [1–8] slots on startup so even non-contiguous room slots are discovered automatically.
   - Auto-detects `uint32` word order (`auto` defaults to Futura's native `CDAB` / `swap: word`, with `little` / `big` override) and `cfg_humi_set` (`HR 11`) scaling (`250/500/750` vs `25/50/75`).
-- **100% UI-Configured & Localized**: Full Config Flow, Reconfigure Flow, Options Flow, redacted Diagnostics, **English** & **Czech** translations, and local brand icons (`brand/icon.png` & `brand/icon@2x.png`, rendered natively by Home Assistant 2026.3+).
+- **100% UI-Configured & Localized**: Full Config Flow, Reconfigure Flow, Options Flow, redacted Diagnostics, **English** & **Czech** translations (for setup/reconfigure/options flows, selectors, and mode states), and local brand icons (`brand/icon.png` & `brand/icon@2x.png`, rendered natively by Home Assistant 2026.3+).
 
 ---
 
@@ -70,12 +70,23 @@ flowchart LR
 | **Single TCP Socket** | Remove/disable any legacy Home Assistant `modbus:` YAML entry or external tool (TapHome, Loxone, Modbus Poll) targeting the same Futura IP, or enable **Close TCP socket after each poll** in Options. |
 | **CoolBreeze `UTI-INV-485(E)`** *(optional)* | Basic CoolBreeze control & status already work directly over Futura's Modbus TCP. A separate Modbus TCP gateway or RS-485-to-TCP bridge (e.g., Waveshare / Elfin-EW11 / USR-TCP232, default slave ID `5`) is only needed if you also want direct inverter compressor, defrost, exchanger/outdoor temperature, and Fujitsu error code diagnostics. |
 
+### Supported Jablotron Hardware & Modules
+
+| Hardware / Module | Spec / Protocol | Support Level | Notes |
+|---|---|---|---|
+| **Jablotron Futura L** (`variant 0/1`) | `FU_DOC_TCP_CS40` v4.00 (`FUA.P.05.00+`) | Full control & telemetry | Ethernet (`X1`), Modbus TCP port `502`, unit ID `1`, `fact_device_id = 39`. |
+| **Jablotron Futura M** (`variant 2`) | `FU_DOC_TCP_CS40` v4.00 (`FUA.P.05.00+`) | Full control & telemetry | Automatically hides unsupported options (e.g. CoolBreeze / VarioBreeze) and adapts `1%` vs `0.1%` RH scaling. |
+| **CoolBreeze** *(via Futura)* | Futura Modbus TCP (`IR 15/18/69`, `HR 16`) | Native HVAC & diagnostics | Automatic `COOL` / `HEAT_COOL` modes, cooling switch, connectivity & outdoor error flags. |
+| **CoolBreeze `UTI-INV-485(E)`** *(optional direct link)* | `UTI-INV-485 Modbus` v1.13 (`TCP` or `RTU-over-TCP`) | Full telemetry + opt-in interlocked control | Compressor, defrost, exchanger/outdoor temps, 32 Fujitsu errors, 41 models; safety interlocks protect compressor writes. |
+| **VarioBreeze** | Futura Modbus TCP (`IR 70–80`, `HR 20–23`, `HR 300–473`) | Config, diagnostics & virtual slots | Priority, hood config, boost volumes, connected dampers/buttons, zone ID, External Sensors/Buttons `1–8`. |
+| **ALFA [1–8], Wall UI [1–3], CO₂ [1–8]** | Futura Modbus TCP (`IR 100–235`, `HR 100–197`) | Dynamic discovery & offsets | Auto-discovered on startup & periodic 5-min re-probe; CO₂, temp, humidity, ALFA NTC, and `±5.0 °C` calibration offsets. |
+
 ---
 
 ## Installation
 
 ### Option 1: Via HACS (Recommended)
-1. In Home Assistant, open **HACS → Integrations → ⋮ (top right) → Custom repositories**.
+1. In Home Assistant, open **HACS → ⋮ (top right) → Custom repositories**.
 2. Add `https://github.com/hubiktomas/JablotronFutura-HA` with category **Integration**.
 3. Search for **Jablotron Futura**, click **Download**, and restart Home Assistant.
 
@@ -108,13 +119,14 @@ Open **Settings → Devices & Services → Jablotron Futura → Configure** anyt
 
 | Option | Default | Range | Description |
 |---|---:|---|---|
-| **Poll interval** | `10 s` | `3–300 s` | Polling interval for Futura (and optional UTI-INV-485) telemetry. |
-| **32-bit register word order** | `Auto-detect` | `Auto / Little (CDAB) / Big (ABCD)` | Auto-detects word order and defaults to Futura's native word-swapped Little-Endian (`CDAB` / `swap: word`). |
+| **Poll interval** | `10 s` | `5–300 s` | Polling interval for Futura (and optional UTI-INV-485) telemetry. |
+| **32-bit register word order** | `Auto-detect` | `Auto / Little (CDAB) / Big (ABCD)` | Auto-detects word order on startup (defaulting to Futura's native `CDAB` / `swap: word`) and latches it for the session. |
 | **Close TCP socket after each poll** | `Off` | `On / Off` | Releases Futura's single TCP socket between polls so another client can share access. |
 | **Default Boost / Circulation / Overpressure / Night duration** | `1800 / 1800 / 1800 / 7200 s` | `60–7200 s` | Duration written by quick preset buttons, Climate presets, and Fan presets. |
 | **Default Party duration** | `14400 s` | `60–28800 s` | Duration written by the Party Mode preset / quick button. |
 | **VarioBreeze External Virtual Buttons** | `0` | `0–8` | Number of `HR 400–473` virtual button slots exposed as Switch + Mode Select + Duration Number entities. |
 | **VarioBreeze External Virtual Sensors** | `0` | `0–8` | Number of `HR 300–375` virtual sensor slots monitored as diagnostic Sensor entities. |
+| **Allow raw Modbus register writes** | `Off` | `On / Off` | Opt-in switch required before admins can write Futura holding registers via `jablotron_futura.write_registers`. |
 
 ---
 
@@ -139,35 +151,33 @@ Go to **Settings → Devices & Services → Jablotron Futura → ⋮ → Reconfi
 
 | Action | Description |
 |---|---|
-| `jablotron_futura.set_away` | Schedule Away/Vacation mode (`HR 6–9` atomic FC 16). `start` & `end` are optional (default: current HA local time → +7 days). |
+| `jablotron_futura.set_away` | Schedule Away/Vacation mode (`HR 6–9` atomic FC 16). `start` & `end` accept ISO strings (naive local or timezone-aware) or standard Unix epoch seconds, converted to HA's local timezone (defaults: now → +7 days). |
 | `jablotron_futura.clear_away` | Clear Away/Vacation schedule (`HR 6–9 = 0` via atomic FC 16). |
-| `jablotron_futura.set_external_sensor` | Feed room temperature, humidity, CO₂, and/or floor temperature into VarioBreeze External Sensor slot `1–8` (`HR 300–375` atomic FC 16; omitted metrics automatically set their `ext_sens_invalidate` bit). |
-| `jablotron_futura.trigger_external_button` | Trigger or stop External Virtual Button slot `1–8` (`HR 400–473` atomic FC 16) in `boost` or `kitchen_hood` mode (up to `10800 s` / 3 h). |
-| `jablotron_futura.read_registers` | Read raw contiguous Input (`FC 04`) or Holding (`FC 03`) registers from `futura` or `coolbreeze` (supports `response_variable`). |
-| `jablotron_futura.write_registers` | Write raw Holding register(s) (`FC 06` / `FC 16`). Safety guardrails block raw writes to Futura password registers (`HR 920/922`) and restrict direct `coolbreeze` writes to control registers `HR 0..1` (preventing accidental permanent `LOCK` on `HR 29`). |
-| `jablotron_futura.refresh` | Immediately trigger a coordinator refresh. |
+| `jablotron_futura.set_external_sensor` | Feed room temperature (`-20..100 °C`), humidity (`0..100 %`), CO₂ (`0..10000 ppm`), and/or floor temperature into VarioBreeze External Sensor slot `1–8` (`HR 300–375` atomic FC 16; omitted metrics set `ext_sens_invalidate`, unchanged values skip redundant Modbus writes). |
+| `jablotron_futura.trigger_external_button` | Trigger or stop External Virtual Button slot `1–8` (`HR 400–473` atomic FC 16) in `boost` or `kitchen_hood` mode (`duration > 0` starts a countdown timer; `active: true` with `duration: 0`/omitted holds boost ON up to 3 h). |
+| `jablotron_futura.read_registers` | **Admin-only.** Read raw contiguous Input (`FC 04`) or Holding (`FC 03`) registers from `futura` or `coolbreeze` (supports `response_variable`). |
+| `jablotron_futura.write_registers` | **Admin-only.** Write raw Holding register(s) (`FC 06` / `FC 16`). Futura writes require **Allow raw Modbus register writes** in Options and always block `HR 900..999` and partial 32-bit away writes; direct `coolbreeze` writes require CoolBreeze control enabled, are restricted to `HR 0..1`, and enforce all compressor safety interlocks. |
+| `jablotron_futura.refresh` | Immediately trigger a coordinator refresh. *(When multiple Futura hubs are configured, pass `entry_id` on any action.)* |
 
 ---
 
 ## Automation & Dashboard Snippets
 
 ### 1. Feed TecoApi / Room Sensors into VarioBreeze (`set_external_sensor`)
+*(Identical rounded values automatically skip redundant Modbus writes to avoid bus churn.)*
 ```yaml
 alias: Sync Living Room Sensors to Futura VarioBreeze Slot 1
 triggers:
-  - trigger: state
-    entity_id:
-      - sensor.livingroom_air_temperature
-      - sensor.livingroom_humidity
-      - sensor.livingroom_floor_temperature
+  - trigger: time_pattern
+    minutes: "/2"
 actions:
   - action: jablotron_futura.set_external_sensor
     data:
       slot: 1
       present: true
-      temperature: "{{ states('sensor.livingroom_air_temperature') | float }}"
-      humidity: "{{ states('sensor.livingroom_humidity') | int }}"
-      floor_temperature: "{{ states('sensor.livingroom_floor_temperature') | float }}"
+      temperature: "{{ states('sensor.livingroom_air_temperature') | float | round(1) }}"
+      humidity: "{{ states('sensor.livingroom_humidity') | float | round(0) | int }}"
+      floor_temperature: "{{ states('sensor.livingroom_floor_temperature') | float | round(1) }}"
 ```
 
 ### 2. Trigger Kitchen Hood Extraction via VarioBreeze (`trigger_external_button`)
@@ -248,18 +258,22 @@ cards:
 
 ---
 
-## Security Best Practices
+## Security Best Practices & Limitations
 
 1. **Network isolation (VLAN)**: Standard Modbus TCP (port `502`) has **no TLS encryption**. Keep Jablotron Futura and any RS-485-to-TCP bridge strictly on a trusted local LAN/VLAN with **no internet port forwarding**.
-2. **Optional Modbus Access Code (`HR 900`)**: If configured, the access code is stored in the HA config entry, redacted in Diagnostics, and never pre-filled into the browser DOM during Reconfigure.
-3. **Direct CoolBreeze `UTI-INV-485(E)` safety**: Leave **Allow direct inverter MODE / POWER writes** disabled whenever Futura is the RS-485 master. Even when enabled, raw writes are restricted to `HR 0–1` (`MODE` / `POWER`) so `UTI-INV-485` config registers (`HR 16–31`) and irreversible `LOCK` (`HR 29`) cannot be overwritten accidentally.
-4. **Futura password register protection**: Raw `jablotron_futura.write_registers` blocks accidental writes to `HR 920` (`user_password`) and `HR 922` (`password_timeout`).
+2. **Optional Modbus Access Code (`HR 900`)**: If configured, the access code is stored in the HA config entry, redacted in Diagnostics, never pre-filled into the browser DOM during Reconfigure, and sent atomically on the same TCP session whenever the socket reconnects.
+3. **Admin-only & Opt-in Raw Register Access**: Both `read_registers` and `write_registers` are restricted to Home Assistant **administrators**. Raw Futura writes additionally require enabling **Allow raw Modbus register writes** in Options and always block `HR 900..999` (authentication/password/service registers) as well as partial 32-bit away writes (`HR 6..7`, `HR 8..9`).
+4. **Direct CoolBreeze `UTI-INV-485(E)` Safety Interlocks**: Leave **Allow direct inverter MODE / POWER writes** disabled whenever Futura is the RS-485 master. Even when enabled, writes are restricted to `HR 0–1` (`MODE` / `POWER`) so `UTI-INV-485` config registers (`HR 16–31`) and irreversible `LOCK` (`HR 29`) cannot be touched, and active compressor commands are blocked whenever Futura ventilation is off, in error/emergency shutdown, the inverter reports a fault, or the command exceeds `mode_limit` / `max_cool` / `max_heat`.
+5. **Known Limitations**:
+   - Supports **Jablotron Futura L / M** (`fact_device_id = 39`, register map v4 / `FUA.P.05.00+`). Other Jablotron devices or legacy v1–v3 maps are not supported.
+   - Futura supports only **1 concurrent Modbus TCP socket**; sharing with another Modbus client requires enabling **Close TCP socket after each poll**.
+   - Static hardware capability flags (`cfg_*`), raw digital inputs (`dig_in_*`), and internal RS-485 counters (`mbdev_stat_*`) are created **disabled by default** in the Entity Registry and can be enabled individually in HA if needed.
 
 ---
 
 ## Development & Testing
 
-Run the standalone unit test suite (Python 3.12+, zero external dependencies required — includes live loopback strict Futura Modbus TCP and `UTI-INV-485` RTU-over-TCP simulators):
+Run the standalone unit test suite (Python 3.12+, zero external dependencies required — includes live loopback strict Futura Modbus TCP and `UTI-INV-485` RTU-over-TCP simulators, plus HA 2026 compatibility & translation parity checks):
 
 ```bash
 python -m unittest discover -s tests -v
@@ -270,6 +284,13 @@ Run linting with Ruff:
 ```bash
 pip install ruff
 ruff check custom_components tests
+```
+
+Optionally run the full real Home Assistant Core integration test suite (Python 3.14+, executed automatically in GitHub Actions):
+
+```bash
+pip install pytest-homeassistant-custom-component
+pytest tests/test_ha_integration.py -v
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).

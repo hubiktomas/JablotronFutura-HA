@@ -52,6 +52,8 @@ from .registers import (
     list_set_bit_indices,
 )
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True)
 class _SensorSpec:
@@ -65,6 +67,8 @@ class _SensorSpec:
     entity_category: EntityCategory | None = None
     attrs_fn: Callable[[FuturaData], dict[str, Any]] | None = None
     precision: int | None = None
+    enabled_default: bool = True
+    available_fn: Callable[[FuturaData], bool] | None = None
 
 
 def _ts_to_datetime(ts: int) -> datetime | None:
@@ -355,6 +359,7 @@ HUB_SENSORS: tuple[_SensorSpec, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         icon="mdi:counter",
         entity_category=EntityCategory.DIAGNOSTIC,
+        enabled_default=False,
     ),
     _SensorSpec(
         key="mbdev_stat_writes",
@@ -363,6 +368,7 @@ HUB_SENSORS: tuple[_SensorSpec, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         icon="mdi:counter",
         entity_category=EntityCategory.DIAGNOSTIC,
+        enabled_default=False,
     ),
     _SensorSpec(
         key="mbdev_stat_fails",
@@ -371,6 +377,7 @@ HUB_SENSORS: tuple[_SensorSpec, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         icon="mdi:alert-octagon-outline",
         entity_category=EntityCategory.DIAGNOSTIC,
+        enabled_default=False,
     ),
     _SensorSpec(
         key="regmap_version",
@@ -472,17 +479,28 @@ async def async_setup_entry(
             entities.append(ExternalVirtualSensorMonitor(entry, coordinator, vzv_info, slot))
 
     # Connected Wall UI [1..3], Wall CO2 Sensors [1..8], and ALFA [1..8]
-    for slot, reading in sorted(data.ui_controllers.items()):
-        dev_info = build_peripheral_device_info(entry, "ui", slot, reading.modbus_address)
-        entities.extend(_build_peripheral_sensors(entry, coordinator, dev_info, "ui", slot))
+    known_peripherals: set[tuple[str, int]] = set()
 
-    for slot, reading in sorted(data.co2_sensors.items()):
-        dev_info = build_peripheral_device_info(entry, "sensor", slot, reading.modbus_address)
-        entities.extend(_build_peripheral_sensors(entry, coordinator, dev_info, "sensor", slot))
+    def _discover_peripheral_sensors(snapshot: FuturaData) -> list[SensorEntity]:
+        new_entities: list[SensorEntity] = []
+        for kind, collection in (
+            ("ui", snapshot.ui_controllers),
+            ("sensor", snapshot.co2_sensors),
+            ("alfa", snapshot.alfa_controllers),
+        ):
+            for slot, reading in sorted(collection.items()):
+                if (kind, slot) in known_peripherals:
+                    continue
+                known_peripherals.add((kind, slot))
+                dev_info = build_peripheral_device_info(
+                    entry, kind, slot, reading.modbus_address
+                )
+                new_entities.extend(
+                    _build_peripheral_sensors(entry, coordinator, dev_info, kind, slot)
+                )
+        return new_entities
 
-    for slot, reading in sorted(data.alfa_controllers.items()):
-        dev_info = build_peripheral_device_info(entry, "alfa", slot, reading.modbus_address)
-        entities.extend(_build_peripheral_sensors(entry, coordinator, dev_info, "alfa", slot))
+    entities.extend(_discover_peripheral_sensors(data))
 
     # Optional Direct CoolBreeze UTI-INV-485(E) telemetry sensors
     if coordinator.coolbreeze_client is not None:
@@ -490,6 +508,16 @@ async def async_setup_entry(
         entities.extend(_build_coolbreeze_uti_sensors(entry, coordinator, cb_info))
 
     async_add_entities(entities)
+
+    def _on_coordinator_update() -> None:
+        snap = coordinator.data
+        if snap is None:
+            return
+        added = _discover_peripheral_sensors(snap)
+        if added:
+            async_add_entities(added)
+
+    entry.async_on_unload(coordinator.async_add_listener(_on_coordinator_update))
 
 
 def _build_peripheral_sensors(
@@ -508,6 +536,9 @@ def _build_peripheral_sensors(
             return d.co2_sensors.get(slot)
         return d.alfa_controllers.get(slot)
 
+    def _is_present(d: FuturaData) -> bool:
+        return _get_reading(d) is not None
+
     specs: list[_SensorSpec] = [
         _SensorSpec(
             key=f"{kind}_{slot}_co2",
@@ -521,6 +552,7 @@ def _build_peripheral_sensors(
                 if (r := _get_reading(d))
                 else {}
             ),
+            available_fn=_is_present,
         ),
         _SensorSpec(
             key=f"{kind}_{slot}_temp",
@@ -535,6 +567,7 @@ def _build_peripheral_sensors(
                 if (r := _get_reading(d))
                 else {}
             ),
+            available_fn=_is_present,
         ),
         _SensorSpec(
             key=f"{kind}_{slot}_humi",
@@ -549,6 +582,7 @@ def _build_peripheral_sensors(
                 if (r := _get_reading(d))
                 else {}
             ),
+            available_fn=_is_present,
         ),
     ]
     if kind == "alfa":
@@ -561,6 +595,7 @@ def _build_peripheral_sensors(
                 device_class=SensorDeviceClass.TEMPERATURE,
                 state_class=SensorStateClass.MEASUREMENT,
                 precision=1,
+                available_fn=_is_present,
             )
         )
     return [FuturaCallbackSensor(entry, coordinator, device_info, spec) for spec in specs]
@@ -706,6 +741,7 @@ class FuturaCallbackSensor(FuturaEntity, SensorEntity):
             device_info=device_info,
             icon=spec.icon,
             entity_category=spec.entity_category,
+            enabled_default=spec.enabled_default,
         )
         if spec.unit is not None:
             self._attr_native_unit_of_measurement = spec.unit
@@ -715,6 +751,15 @@ class FuturaCallbackSensor(FuturaEntity, SensorEntity):
             self._attr_state_class = spec.state_class
         if spec.precision is not None:
             self._attr_suggested_display_precision = spec.precision
+
+    @property
+    def available(self) -> bool:
+        data = self.futura_data
+        if not super().available or data is None:
+            return False
+        if self._spec.available_fn is not None:
+            return self._spec.available_fn(data)
+        return True
 
     @property
     def native_value(self) -> Any:

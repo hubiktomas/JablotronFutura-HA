@@ -89,7 +89,11 @@
           "default_night_duration": "Default Night Mode duration (seconds, max 7200)",
           "default_party_duration": "Default Party Mode duration (seconds, max 28800)",
           "external_buttons_count": "VarioBreeze External Virtual Button entities to expose (0-8)",
-          "external_sensors_count": "VarioBreeze External Virtual Sensor monitors to expose (0-8)"
+          "external_sensors_count": "VarioBreeze External Virtual Sensor monitors to expose (0-8)",
+          "allow_raw_writes": "Allow raw Modbus register writes via jablotron_futura.write_registers (advanced)"
+        },
+        "data_description": {
+          "allow_raw_writes": "Admin-only advanced option. Leave off unless you explicitly need raw holding register writes; HR 900..999 and partial 32-bit away writes always remain blocked."
         }
       }
     }

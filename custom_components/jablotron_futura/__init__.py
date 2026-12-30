@@ -7,14 +7,19 @@ SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
+from homeassistant.exceptions import (
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -37,6 +42,7 @@ from .const import (
     ATTR_TEMPERATURE,
     ATTR_VALUES,
     CONF_ACCESS_CODE,
+    CONF_ALLOW_RAW_WRITES,
     CONF_CLOSE_AFTER_POLL,
     CONF_COOLBREEZE_ALLOW_CONTROL,
     CONF_COOLBREEZE_ENABLED,
@@ -57,6 +63,7 @@ from .const import (
     CONF_TIMEOUT,
     CONF_UNIT_ID,
     CONF_WORD_ORDER,
+    DEFAULT_ALLOW_RAW_WRITES,
     DEFAULT_BOOST_DURATION,
     DEFAULT_CIRCULATION_DURATION,
     DEFAULT_CLOSE_AFTER_POLL,
@@ -91,6 +98,7 @@ from .const import (
 from .coordinator import FuturaConfigEntry, FuturaCoordinator, PresetDurations
 from .entity import entry_stable_id
 from .modbus import AsyncModbusClient, ModbusError
+from .registers import HR_ACCESS_CODE, HR_AWAY_BEGIN, HR_AWAY_END
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,14 +118,27 @@ _SERVICE_CLEAR_AWAY_SCHEMA = vol.Schema(
     }
 )
 
+def _round_int(value: float) -> int:
+    """Round float sensor values cleanly to integer."""
+    return int(round(value))
+
+
 _SERVICE_SET_EXT_SENSOR_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_SLOT): vol.All(vol.Coerce(int), vol.Range(min=1, max=8)),
         vol.Optional(ATTR_PRESENT, default=True): cv.boolean,
-        vol.Optional(ATTR_TEMPERATURE): vol.Coerce(float),
-        vol.Optional(ATTR_HUMIDITY): vol.Coerce(int),
-        vol.Optional(ATTR_CO2): vol.Coerce(int),
-        vol.Optional(ATTR_FLOOR_TEMPERATURE): vol.Coerce(float),
+        vol.Optional(ATTR_TEMPERATURE): vol.All(
+            vol.Coerce(float), vol.Range(min=-20.0, max=100.0)
+        ),
+        vol.Optional(ATTR_HUMIDITY): vol.All(
+            vol.Coerce(float), vol.Range(min=0.0, max=100.0), _round_int
+        ),
+        vol.Optional(ATTR_CO2): vol.All(
+            vol.Coerce(float), vol.Range(min=0.0, max=10000.0), _round_int
+        ),
+        vol.Optional(ATTR_FLOOR_TEMPERATURE): vol.All(
+            vol.Coerce(float), vol.Range(min=-20.0, max=100.0)
+        ),
         vol.Optional(ATTR_ENTRY_ID): cv.string,
     }
 )
@@ -126,10 +147,10 @@ _SERVICE_TRIGGER_EXT_BTN_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_SLOT): vol.All(vol.Coerce(int), vol.Range(min=1, max=8)),
         vol.Optional(ATTR_MODE, default="boost"): vol.In(["boost", "kitchen_hood"]),
-        vol.Optional(ATTR_DURATION, default=DEFAULT_BOOST_DURATION): vol.All(
+        vol.Optional(ATTR_DURATION): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=MAX_EXT_BTN_DURATION)
         ),
-        vol.Optional(ATTR_ACTIVE, default=True): cv.boolean,
+        vol.Optional(ATTR_ACTIVE): cv.boolean,
         vol.Optional(ATTR_PRESENT, default=True): cv.boolean,
         vol.Optional(ATTR_ENTRY_ID): cv.string,
     }
@@ -163,35 +184,58 @@ _SERVICE_REFRESH_SCHEMA = vol.Schema(
 )
 
 
+_EPOCH_NAIVE = datetime(1970, 1, 1)
+
+
+def _local_dt_to_futura_ts(local_dt: datetime) -> int:
+    """Convert a local wall-clock datetime to Futura uint32 local-time seconds."""
+    naive_local = local_dt.replace(tzinfo=None)
+    ts = int((naive_local - _EPOCH_NAIVE).total_seconds())
+    if not 1 <= ts <= 0xFFFFFFFF:
+        raise ServiceValidationError(
+            f"Away timestamp {local_dt.isoformat()} is outside Futura uint32 range (1970..2106)"
+        )
+    return ts
+
+
 def _parse_local_unix_ts(raw: Any) -> int:
-    """Parse an ISO-8601 datetime string or integer Unix timestamp into local Unix seconds.
+    """Parse an ISO-8601 datetime string or standard Unix epoch into Futura local-time seconds.
 
     FU_DOC_TCP_CS40.pdf specifies `func_away_begin` / `func_away_end` as
-    'unix timestamp, local time, 0=off'.
+    'unix timestamp, local time, 0=off'. Timezone-aware ISO strings (including
+    UTC `Z` or explicit offsets) and standard Unix epoch integers are converted
+    to Home Assistant's configured local timezone; naive ISO strings are treated
+    as Home Assistant local wall-clock time directly.
     """
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        ts = int(raw)
-        if ts < 0:
-            raise HomeAssistantError("Away timestamp must be non-negative")
-        return ts
+        epoch = int(raw)
+        if not 1 <= epoch <= 0xFFFFFFFF:
+            raise ServiceValidationError(
+                "Away Unix timestamp must be between 1 and 4294967295"
+            )
+        local_dt = dt_util.as_local(datetime.fromtimestamp(epoch, tz=UTC))
+        return _local_dt_to_futura_ts(local_dt)
+
     text = str(raw).strip()
     if text.isdigit():
-        return int(text)
+        epoch = int(text)
+        if not 1 <= epoch <= 0xFFFFFFFF:
+            raise ServiceValidationError(
+                "Away Unix timestamp must be between 1 and 4294967295"
+            )
+        local_dt = dt_util.as_local(datetime.fromtimestamp(epoch, tz=UTC))
+        return _local_dt_to_futura_ts(local_dt)
+
     try:
         dt = datetime.fromisoformat(text)
     except ValueError as err:
-        raise HomeAssistantError(
+        raise ServiceValidationError(
             f"Invalid datetime '{raw}'. Use ISO format such as '2026-12-30T08:00:00'."
         ) from err
-    # Treat naive or local-offset wall clock time cleanly
+
     if dt.tzinfo is not None:
-        offset = dt.utcoffset()
-        if offset is not None:
-            return int(dt.timestamp() + offset.total_seconds())
-        return int(dt.timestamp())
-    # Naive datetime represents local wall-clock time directly as epoch seconds
-    epoch_naive = datetime(1970, 1, 1)
-    return int((dt - epoch_naive).total_seconds())
+        return _local_dt_to_futura_ts(dt_util.as_local(dt))
+    return _local_dt_to_futura_ts(dt)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -224,6 +268,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: FuturaConfigEntry) -> bo
     )
     ext_sensors_count: int = int(
         opts.get(CONF_EXTERNAL_SENSORS_COUNT, DEFAULT_EXTERNAL_SENSORS_COUNT)
+    )
+    allow_raw_writes: bool = bool(
+        opts.get(CONF_ALLOW_RAW_WRITES, DEFAULT_ALLOW_RAW_WRITES)
     )
     preset_durations = PresetDurations(
         boost=int(opts.get(CONF_DEFAULT_BOOST_DURATION, DEFAULT_BOOST_DURATION)),
@@ -269,6 +316,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FuturaConfigEntry) -> bo
         access_code=access_code,
         external_buttons_count=ext_buttons_count,
         external_sensors_count=ext_sensors_count,
+        allow_raw_writes=allow_raw_writes,
         preset_durations=preset_durations,
         coolbreeze_client=coolbreeze_client,
         coolbreeze_allow_control=coolbreeze_allow_control,
@@ -279,11 +327,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: FuturaConfigEntry) -> bo
     except ConfigEntryNotReady:
         await coordinator.async_shutdown_clients()
         raise
-    except ModbusError as err:
-        await coordinator.async_shutdown_clients()
-        raise ConfigEntryNotReady(
-            f"Unable to connect to Jablotron Futura at {host}:{port}: {err}"
-        ) from err
 
     initial_data = coordinator.data
     if initial_data is None:
@@ -325,7 +368,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: FuturaConfigEntry) -> bo
         len(initial_data.co2_sensors),
     )
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        await coordinator.async_shutdown_clients()
+        raise
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     _async_register_services(hass)
     return True
@@ -353,7 +400,15 @@ def _resolve_entry(hass: HomeAssistant, entry_id: str | None) -> FuturaConfigEnt
         for entry in entries:
             if entry.entry_id == entry_id:
                 return entry
-        raise HomeAssistantError(f"Jablotron Futura config entry '{entry_id}' not found")
+        raise ServiceValidationError(
+            f"Jablotron Futura config entry '{entry_id}' not found"
+        )
+    if len(entries) > 1:
+        available = ", ".join(f"{e.title} ({e.entry_id})" for e in entries)
+        raise ServiceValidationError(
+            "Multiple Jablotron Futura units are configured; specify 'entry_id'. "
+            f"Loaded entries: {available}"
+        )
     return entries[0]
 
 
@@ -364,20 +419,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def _handle_set_away(call: ServiceCall) -> None:
         entry = _resolve_entry(hass, call.data.get(ATTR_ENTRY_ID))
+        now_local = dt_util.as_local(dt_util.now().replace(microsecond=0))
+        now_ts = _local_dt_to_futura_ts(now_local)
         raw_start = call.data.get(ATTR_START)
         raw_end = call.data.get(ATTR_END)
-        if raw_start is None:
-            now_local = dt_util.now().replace(microsecond=0)
-            start_ts = _parse_local_unix_ts(now_local.isoformat())
+        start_ts = now_ts if raw_start is None else _parse_local_unix_ts(raw_start)
+        if raw_end is None:
+            end_ts = start_ts + 7 * 24 * 3600
+            if end_ts > 0xFFFFFFFF:
+                raise ServiceValidationError(
+                    "Default away end time exceeds Futura uint32 timestamp range"
+                )
         else:
-            start_ts = _parse_local_unix_ts(raw_start)
-        end_ts = (
-            start_ts + 7 * 24 * 3600
-            if raw_end is None
-            else _parse_local_unix_ts(raw_end)
-        )
+            end_ts = _parse_local_unix_ts(raw_end)
         if end_ts <= start_ts:
-            raise HomeAssistantError("Away end time must be after start time")
+            raise ServiceValidationError("Away end time must be after start time")
+        if end_ts <= now_ts:
+            raise ServiceValidationError("Away end time must be in the future")
         await entry.runtime_data.async_write_away(start_ts, end_ts)
 
     async def _handle_clear_away(call: ServiceCall) -> None:
@@ -386,13 +444,46 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def _handle_set_external_sensor(call: ServiceCall) -> None:
         entry = _resolve_entry(hass, call.data.get(ATTR_ENTRY_ID))
+        temp_raw = call.data.get(ATTR_TEMPERATURE)
+        floor_raw = call.data.get(ATTR_FLOOR_TEMPERATURE)
+        humi_raw = call.data.get(ATTR_HUMIDITY)
+        co2_raw = call.data.get(ATTR_CO2)
+
+        temp_c: float | None = None
+        if temp_raw is not None:
+            temp_c = float(temp_raw)
+            if not -20.0 <= temp_c <= 100.0:
+                raise ServiceValidationError("External temperature must be between -20 and 100 °C")
+
+        floor_c: float | None = None
+        if floor_raw is not None:
+            floor_c = float(floor_raw)
+            if not -20.0 <= floor_c <= 100.0:
+                raise ServiceValidationError(
+                    "External floor temperature must be between -20 and 100 °C"
+                )
+
+        humi_pct: int | None = None
+        if humi_raw is not None:
+            humi_f = float(humi_raw)
+            if not 0.0 <= humi_f <= 100.0:
+                raise ServiceValidationError("External humidity must be between 0 and 100 %")
+            humi_pct = int(round(humi_f))
+
+        co2_ppm: int | None = None
+        if co2_raw is not None:
+            co2_f = float(co2_raw)
+            if not 0.0 <= co2_f <= 10000.0:
+                raise ServiceValidationError("External CO2 must be between 0 and 10000 ppm")
+            co2_ppm = int(round(co2_f))
+
         await entry.runtime_data.async_write_external_sensor(
             int(call.data[ATTR_SLOT]),
             present=bool(call.data.get(ATTR_PRESENT, True)),
-            temperature_c=call.data.get(ATTR_TEMPERATURE),
-            humidity_pct=call.data.get(ATTR_HUMIDITY),
-            co2_ppm=call.data.get(ATTR_CO2),
-            floor_temperature_c=call.data.get(ATTR_FLOOR_TEMPERATURE),
+            temperature_c=temp_c,
+            humidity_pct=humi_pct,
+            co2_ppm=co2_ppm,
+            floor_temperature_c=floor_c,
         )
 
     async def _handle_trigger_external_button(call: ServiceCall) -> None:
@@ -486,40 +577,33 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
         end_addr = addr + len(raw_vals) - 1
         if target == "coolbreeze":
-            if coord.coolbreeze_client is None:
-                raise HomeAssistantError("Direct CoolBreeze UTI-INV-485 is not configured")
-            if not coord.coolbreeze_allow_control:
-                raise HomeAssistantError(
-                    "Direct CoolBreeze UTI-INV-485 write control is disabled in integration options"
-                )
-            # Safety guardrail: restrict direct UTI-INV-485 writes to control registers 0..1
-            # so callers cannot overwrite config block HR 16..31 or permanently set LOCK (HR 29).
-            if addr > 1 or end_addr > 1:
-                raise HomeAssistantError(
-                    "Direct CoolBreeze UTI-INV-485 raw writes are restricted to control registers "
-                    "0 (MODE) and 1 (POWER) to prevent accidental permanent config LOCK."
-                )
-            try:
-                if len(raw_vals) == 1:
-                    await coord.coolbreeze_client.async_write_register(addr, raw_vals[0])
-                else:
-                    await coord.coolbreeze_client.async_write_registers(addr, raw_vals)
-            except ModbusError as err:
-                raise HomeAssistantError(
-                    f"Failed to write CoolBreeze registers at {addr}: {err}"
-                ) from err
-            finally:
-                if coord.close_after_poll:
-                    await coord.coolbreeze_client.async_close()
-            await coord.async_request_refresh()
+            await coord.async_write_coolbreeze_registers(addr, raw_vals)
             return
 
-        # Safety guardrail: prevent accidental overwrite of Futura password/timeout registers
-        if any(r in (920, 922) for r in range(addr, end_addr + 1)):
-            raise HomeAssistantError(
-                "Writing Futura password/timeout registers (HR 920 / HR 922) via raw service "
-                "is blocked for safety."
+        if not coord.allow_raw_writes:
+            raise ServiceValidationError(
+                "Raw Modbus register writes are disabled. Enable 'Allow raw Modbus register "
+                "writes' in the integration options first."
             )
+
+        # Safety guardrail: block authentication/password/service block HR 900..999
+        if any(HR_ACCESS_CODE <= r <= 999 for r in range(addr, end_addr + 1)):
+            raise ServiceValidationError(
+                "Writing Futura authentication/password registers (HR 900..999) via raw "
+                "service is blocked for safety."
+            )
+
+        # Guardrail: never split 32-bit away registers HR 6..7 or HR 8..9 across partial writes
+        written_addrs = set(range(addr, end_addr + 1))
+        for name, lo, hi in (
+            ("func_away_begin", HR_AWAY_BEGIN, HR_AWAY_BEGIN + 1),
+            ("func_away_end", HR_AWAY_END, HR_AWAY_END + 1),
+        ):
+            if (lo in written_addrs) ^ (hi in written_addrs):
+                raise ServiceValidationError(
+                    f"Partial write to 32-bit register {name} (HR {lo}..{hi}) is not allowed; "
+                    "write both registers atomically or use the set_away action."
+                )
 
         if len(raw_vals) == 1:
             await coord.async_write_register(addr, raw_vals[0])
@@ -548,14 +632,16 @@ def _async_register_services(hass: HomeAssistant) -> None:
         _handle_trigger_external_button,
         schema=_SERVICE_TRIGGER_EXT_BTN_SCHEMA,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_READ_REGISTERS,
         _handle_read_registers,
         schema=_SERVICE_READ_REGISTERS_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_WRITE_REGISTERS,
         _handle_write_registers,

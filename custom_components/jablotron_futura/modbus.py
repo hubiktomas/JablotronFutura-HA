@@ -14,7 +14,7 @@ import asyncio
 import logging
 import struct
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -126,11 +126,17 @@ class AsyncModbusClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._tx_id: int = 0
+        self._connect_generation: int = 0
         self._io_lock = asyncio.Lock()
         self._write_waiters: int = 0
         self._no_writes_event = asyncio.Event()
         self._no_writes_event.set()
         self.metrics = ModbusMetrics()
+
+    @property
+    def connection_generation(self) -> int:
+        """Monotonic counter incremented on every newly established TCP connection."""
+        return self._connect_generation
 
     @property
     def is_connected(self) -> bool:
@@ -179,10 +185,11 @@ class AsyncModbusClient:
 
         self._reader = reader
         self._writer = writer
+        self._connect_generation += 1
         self.metrics.connected = True
 
-    async def _close_locked(self) -> None:
-        """Close active stream writer while holding `_io_lock`."""
+    def _abort_transport_sync(self) -> asyncio.StreamWriter | None:
+        """Synchronously detach and initiate close on the active socket (cancellation-safe)."""
         writer = self._writer
         self._reader = None
         self._writer = None
@@ -190,6 +197,13 @@ class AsyncModbusClient:
         if writer is not None:
             with suppress(Exception):
                 writer.close()
+        return writer
+
+    async def _close_locked(self) -> None:
+        """Close active stream writer while holding `_io_lock`."""
+        writer = self._abort_transport_sync()
+        if writer is not None:
+            with suppress(Exception):
                 await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
 
     def _next_tx_id(self) -> int:
@@ -203,6 +217,8 @@ class AsyncModbusClient:
         *,
         unit_id: int | None = None,
         is_write: bool = False,
+        auth_check: Callable[[int], tuple[int, int] | None] | None = None,
+        on_auth_sent: Callable[[int], None] | None = None,
     ) -> bytes:
         """Send one Modbus PDU and return the response PDU with one reconnect retry."""
         uid = self.unit_id if unit_id is None else int(unit_id)
@@ -217,29 +233,68 @@ class AsyncModbusClient:
 
         try:
             async with self._io_lock:
-                return await self._exchange_locked(pdu, uid=uid, is_write=is_write)
+                return await self._exchange_locked(
+                    pdu,
+                    uid=uid,
+                    is_write=is_write,
+                    auth_check=auth_check,
+                    on_auth_sent=on_auth_sent,
+                )
         finally:
             if is_write:
                 self._write_waiters -= 1
                 if self._write_waiters == 0:
                     self._no_writes_event.set()
 
+    async def _roundtrip_locked(self, uid: int, pdu: bytes) -> bytes:
+        """Dispatch one TCP or RTU-over-TCP roundtrip under `_io_lock`."""
+        return (
+            await self._roundtrip_tcp_locked(uid, pdu)
+            if self.protocol == PROTOCOL_TCP
+            else await self._roundtrip_rtu_locked(uid, pdu)
+        )
+
     async def _exchange_locked(
-        self, pdu: bytes, *, uid: int, is_write: bool
+        self,
+        pdu: bytes,
+        *,
+        uid: int,
+        is_write: bool,
+        auth_check: Callable[[int], tuple[int, int] | None] | None = None,
+        on_auth_sent: Callable[[int], None] | None = None,
     ) -> bytes:
-        """Execute a request/response cycle under `_io_lock` with single-socket reconnect."""
+        """Execute a request/response cycle under `_io_lock` with single-socket reconnect.
+
+        Any cancellation or incomplete roundtrip immediately aborts the underlying TCP
+        transport so unread response bytes can never desynchronise subsequent requests.
+        """
         last_err: ModbusError | None = None
-        # Retry once if an existing keepalive socket went stale (common on lwIP servers).
         for attempt in range(2):
             was_connected = self.is_connected
             await self._ensure_connected_locked()
             t0 = time.monotonic()
+            completed = False
             try:
-                resp_pdu = (
-                    await self._roundtrip_tcp_locked(uid, pdu)
-                    if self.protocol == PROTOCOL_TCP
-                    else await self._roundtrip_rtu_locked(uid, pdu)
-                )
+                if is_write and auth_check is not None:
+                    auth_reg = auth_check(self._connect_generation)
+                    if auth_reg is not None:
+                        auth_pdu = struct.pack(
+                            ">BHH",
+                            FC_WRITE_SINGLE_REGISTER,
+                            auth_reg[0] & 0xFFFF,
+                            auth_reg[1] & 0xFFFF,
+                        )
+                        auth_resp = await self._roundtrip_locked(uid, auth_pdu)
+                        if len(auth_resp) != 5:
+                            raise ModbusProtocolError(
+                                f"Unexpected FC 06 auth response length: got {len(auth_resp)}"
+                            )
+                        self.metrics.writes += 1
+                        if on_auth_sent is not None:
+                            on_auth_sent(self._connect_generation)
+
+                resp_pdu = await self._roundtrip_locked(uid, pdu)
+                completed = True
                 self.metrics.last_latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
                 if is_write:
                     self.metrics.writes += 1
@@ -247,16 +302,22 @@ class AsyncModbusClient:
                     self.metrics.reads += 1
                 return resp_pdu
             except ModbusExceptionError:
+                completed = True
                 self.metrics.exception_errors += 1
                 raise
             except (ModbusConnectionError, ModbusProtocolError) as err:
+                completed = True
                 last_err = err
                 self.metrics.errors += 1
                 await self._close_locked()
                 # Reconnect once on reads, or on writes ONLY when a prior keepalive socket
-                # broke/closed (not on response timeout, where the write may already have run).
+                # broke/closed (never after a timeout or protocol error where the write may
+                # already have executed on the device).
                 can_retry_write = (
-                    is_write and was_connected and not isinstance(err, ModbusTimeoutError)
+                    is_write
+                    and was_connected
+                    and isinstance(err, ModbusConnectionError)
+                    and not isinstance(err, ModbusTimeoutError)
                 )
                 if attempt == 0 and (not is_write or can_retry_write):
                     self.metrics.reconnects += 1
@@ -265,6 +326,11 @@ class AsyncModbusClient:
                     )
                     continue
                 raise
+            finally:
+                if not completed:
+                    # Cancellation or unexpected error mid-flight: close transport
+                    # synchronously so no buffered reply leaks into the next request.
+                    self._abort_transport_sync()
 
         if last_err is not None:
             raise last_err
@@ -453,13 +519,21 @@ class AsyncModbusClient:
         value: int,
         *,
         unit_id: int | None = None,
+        auth_check: Callable[[int], tuple[int, int] | None] | None = None,
+        on_auth_sent: Callable[[int], None] | None = None,
     ) -> None:
         """Write a single 16-bit holding register (Function Code 06)."""
         if not 0 <= address <= 0xFFFF:
             raise ValueError(f"Register address out of range: {address}")
         raw_val = int(value) & 0xFFFF
         pdu = struct.pack(">BHH", FC_WRITE_SINGLE_REGISTER, address, raw_val)
-        resp = await self._exchange_pdu(pdu, unit_id=unit_id, is_write=True)
+        resp = await self._exchange_pdu(
+            pdu,
+            unit_id=unit_id,
+            is_write=True,
+            auth_check=auth_check,
+            on_auth_sent=on_auth_sent,
+        )
         if len(resp) != 5:
             raise ModbusProtocolError(
                 f"Unexpected FC 06 response length: expected 5, got {len(resp)}"
@@ -476,6 +550,8 @@ class AsyncModbusClient:
         values: Sequence[int],
         *,
         unit_id: int | None = None,
+        auth_check: Callable[[int], tuple[int, int] | None] | None = None,
+        on_auth_sent: Callable[[int], None] | None = None,
     ) -> None:
         """Write contiguous 16-bit holding registers atomically (Function Code 16)."""
         if not 0 <= address <= 0xFFFF:
@@ -492,7 +568,13 @@ class AsyncModbusClient:
             count * 2,
             *encoded,
         )
-        resp = await self._exchange_pdu(pdu, unit_id=unit_id, is_write=True)
+        resp = await self._exchange_pdu(
+            pdu,
+            unit_id=unit_id,
+            is_write=True,
+            auth_check=auth_check,
+            on_auth_sent=on_auth_sent,
+        )
         if len(resp) != 5:
             raise ModbusProtocolError(
                 f"Unexpected FC 16 response length: expected 5, got {len(resp)}"

@@ -85,11 +85,15 @@
           "close_after_poll": "Zavírat TCP socket po každém čtení (pro sdílení 1 socketu Futury)",
           "default_boost_duration": "Výchozí délka Boost (sekundy, max 7200)",
           "default_circulation_duration": "Výchozí délka Cirkulace (sekundy, max 7200)",
-          "default_overpressure_duration": "Výchozí délka Přetlak (sekundy, max 7200)",
+          "default_overpressure_duration": "Výchozí délka přetlaku (sekundy, max 7200)",
           "default_night_duration": "Výchozí délka Nočního režimu (sekundy, max 7200)",
           "default_party_duration": "Výchozí délka Party režimu (sekundy, max 28800)",
           "external_buttons_count": "Počet entit externích virtuálních tlačítek VarioBreeze (0-8)",
-          "external_sensors_count": "Počet diagnostických entit externích čidel VarioBreeze (0-8)"
+          "external_sensors_count": "Počet diagnostických entit externích čidel VarioBreeze (0-8)",
+          "allow_raw_writes": "Povolit přímý zápis Modbus registrů přes jablotron_futura.write_registers (pokročilé)"
+        },
+        "data_description": {
+          "allow_raw_writes": "Pokročilá volba pouze pro správce. Ponechte vypnuté, pokud nepotřebujete přímý zápis holding registrů; registry HR 900..999 a neúplné 32bitové zápisy zůstávají vždy blokované."
         }
       }
     }
@@ -152,9 +156,9 @@
       },
       "humidity_preference": {
         "state": {
-          "dry": "Suchá (25 %)",
-          "comfort": "Komfortní (50 %)",
-          "humid": "Vlhká (75 %)"
+          "dry": "Sucho (25 %)",
+          "comfort": "Komfort (50 %)",
+          "humid": "Vlhko (75 %)"
         }
       },
       "vzv_cb_priority": {

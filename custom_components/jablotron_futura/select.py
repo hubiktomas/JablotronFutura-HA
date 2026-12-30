@@ -43,6 +43,8 @@ from .registers import (
     encode_humidity_setpoint,
 )
 
+PARALLEL_UPDATES = 0
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -169,9 +171,21 @@ class VarioBreezePrioritySelect(FuturaEntity, SelectEntity):
         )
 
     @property
+    def available(self) -> bool:
+        data = self.futura_data
+        return (
+            super().available
+            and data is not None
+            and data.vzv_available
+            and data.vzv_cb_priority_control is not None
+        )
+
+    @property
     def current_option(self) -> str | None:
         data = self.futura_data
-        return VZV_PRIORITY_RAW_TO_OPTION.get(data.vzv_cb_priority_control) if data else None
+        if data is None or data.vzv_cb_priority_control is None:
+            return None
+        return VZV_PRIORITY_RAW_TO_OPTION.get(data.vzv_cb_priority_control)
 
     async def async_select_option(self, option: str) -> None:
         if option not in VZV_PRIORITY_OPTION_TO_RAW:

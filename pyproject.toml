@@ -1,6 +1,6 @@
 [project]
 name = "jablotron-futura-ha"
-version = "1.0.0"
+version = "1.1.0"
 description = "Modern zero-dependency Home Assistant HACS custom integration for Jablotron Futura L/M MVHR units with CoolBreeze (including optional direct UTI-INV-485 inverter telemetry) and VarioBreeze zone ventilation over Modbus TCP."
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
@@ -30,6 +30,7 @@ classifiers = [
     "License :: OSI Approved :: GNU Affero General Public License v3 (AGPLv3)",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Home Automation",
 ]
 

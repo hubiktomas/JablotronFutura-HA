@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import math
 import sys
 import types
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum, IntFlag, StrEnum
 from typing import Any
@@ -15,13 +17,116 @@ def install_stubs() -> None:
     """Install minimal homeassistant and voluptuous stubs if not already installed."""
     if "voluptuous" not in sys.modules and importlib.util.find_spec("voluptuous") is None:
         vol_mod = types.ModuleType("voluptuous")
-        vol_mod.Schema = lambda s, **kw: s
-        vol_mod.Required = lambda k, **kw: k
-        vol_mod.Optional = lambda k, **kw: k
-        vol_mod.All = lambda *args, **kw: args
-        vol_mod.Coerce = lambda t: t
-        vol_mod.Range = lambda **kw: kw
-        vol_mod.In = lambda vals: vals
+
+        class Invalid(Exception):
+            pass
+
+        _UNDEFINED = object()
+
+        class _Marker:
+            def __init__(self, key: Any, default: Any = _UNDEFINED) -> None:
+                self.schema = key
+                self.default = default
+
+            def __hash__(self) -> int:
+                return hash((type(self), self.schema))
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, _Marker) and self.schema == other.schema
+
+        class Required(_Marker):
+            pass
+
+        class Optional(_Marker):
+            pass
+
+        def _apply_validator(validator: Any, value: Any) -> Any:
+            if isinstance(validator, list) and len(validator) == 1:
+                if not isinstance(value, list):
+                    raise Invalid(f"expected list, got {type(value).__name__}")
+                return [_apply_validator(validator[0], item) for item in value]
+            if callable(validator):
+                return validator(value)
+            return value
+
+        class Schema:
+            def __init__(self, schema: Any, **kw: Any) -> None:
+                self.schema = schema
+
+            def __call__(self, data: Any) -> Any:
+                if not isinstance(self.schema, dict):
+                    return _apply_validator(self.schema, data)
+                if not isinstance(data, dict):
+                    raise Invalid("expected dict")
+                out: dict[str, Any] = {}
+                allowed_keys: set[Any] = set()
+                for marker, validator in self.schema.items():
+                    if isinstance(marker, _Marker):
+                        key = marker.schema
+                        is_req = isinstance(marker, Required)
+                        default = marker.default
+                    else:
+                        key = marker
+                        is_req = True
+                        default = _UNDEFINED
+                    allowed_keys.add(key)
+                    if key in data:
+                        out[key] = _apply_validator(validator, data[key])
+                    elif default is not _UNDEFINED:
+                        out[key] = default() if callable(default) else default
+                    elif is_req:
+                        raise Invalid(f"required key not provided @ data['{key}']")
+                extra = set(data.keys()) - allowed_keys
+                if extra:
+                    raise Invalid(f"extra keys not allowed: {sorted(extra)}")
+                return out
+
+        def All(*validators: Any, **kw: Any) -> Any:
+            def _run(value: Any) -> Any:
+                cur = value
+                for fn in validators:
+                    cur = _apply_validator(fn, cur)
+                return cur
+
+            return _run
+
+        def Coerce(typ: Any) -> Any:
+            def _coerce(value: Any) -> Any:
+                try:
+                    return typ(value)
+                except (TypeError, ValueError) as err:
+                    raise Invalid(f"cannot coerce {value!r} to {typ}") from err
+
+            return _coerce
+
+        def Range(*, min: Any = None, max: Any = None) -> Any:  # noqa: A002
+            def _check(value: Any) -> Any:
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise Invalid(f"value must be finite, got {value!r}")
+                if min is not None and value < min:
+                    raise Invalid(f"value {value} must be >= {min}")
+                if max is not None and value > max:
+                    raise Invalid(f"value {value} must be <= {max}")
+                return value
+
+            return _check
+
+        def In(vals: Any) -> Any:
+            def _check(value: Any) -> Any:
+                if value not in vals:
+                    raise Invalid(f"value {value!r} not in {vals!r}")
+                return value
+
+            return _check
+
+        vol_mod.Invalid = Invalid
+        vol_mod.Schema = Schema
+        vol_mod.Required = Required
+        vol_mod.Optional = Optional
+        vol_mod.All = All
+        vol_mod.Coerce = Coerce
+        vol_mod.Range = Range
+        vol_mod.In = In
         sys.modules["voluptuous"] = vol_mod
 
     if "homeassistant" in sys.modules:
@@ -89,7 +194,8 @@ def install_stubs() -> None:
     _pkg("homeassistant.util")
     dt_mod = _pkg("homeassistant.util.dt")
     dt_mod.get_default_time_zone = lambda: UTC
-    dt_mod.now = lambda tz=None: datetime.now(tz or UTC)
+    dt_mod.now = lambda tz=None: datetime.now(tz or dt_mod.get_default_time_zone())
+    dt_mod.as_local = lambda dt: dt.astimezone(dt_mod.get_default_time_zone())
 
     # homeassistant.core
     core_mod = _pkg("homeassistant.core")
@@ -108,25 +214,43 @@ def install_stubs() -> None:
             handler: Any,
             schema: Any = None,
             supports_response: Any = None,
+            *,
+            admin_only: bool = False,
         ) -> None:
             self._handlers[(domain, service)] = {
                 "handler": handler,
                 "schema": schema,
                 "supports_response": supports_response,
+                "admin_only": admin_only,
             }
+
+        def is_admin_only(self, domain: str, service: str) -> bool:
+            return bool(self._handlers.get((domain, service), {}).get("admin_only", False))
 
         async def async_call(
             self, domain: str, service: str, data: dict[str, Any] | None = None
         ) -> Any:
-            call = types.SimpleNamespace(data=data or {})
-            return await self._handlers[(domain, service)]["handler"](call)
+            entry = self._handlers[(domain, service)]
+            payload = dict(data or {})
+            schema = entry.get("schema")
+            if schema is not None and callable(schema):
+                import voluptuous as vol
+
+                try:
+                    payload = schema(payload)
+                except vol.Invalid as err:
+                    raise ServiceValidationError(str(err)) from err
+            call = types.SimpleNamespace(data=payload)
+            return await entry["handler"](call)
 
     class _ConfigEntriesManager:
-        def __init__(self) -> None:
+        def __init__(self, hass: Any = None) -> None:
+            self._hass = hass
             self.entries: list[Any] = []
             self.forwarded: list[tuple[str, list[Any]]] = []
             self.unloaded: list[tuple[str, list[Any]]] = []
             self.reloaded: list[str] = []
+            self.scheduled_reloads: list[str] = []
 
         def async_loaded_entries(self, domain: str) -> list[Any]:
             return list(self.entries)
@@ -145,11 +269,38 @@ def install_stubs() -> None:
         async def async_reload(self, entry_id: str) -> None:
             self.reloaded.append(entry_id)
 
+        def async_schedule_reload(self, entry_id: str) -> None:
+            self.scheduled_reloads.append(entry_id)
+            if self._hass is not None:
+                self._hass.async_create_task(self.async_reload(entry_id))
+
+        def async_update_entry(
+            self,
+            entry: Any,
+            *,
+            data: dict[str, Any] | None = None,
+            options: dict[str, Any] | None = None,
+            unique_id: str | None = None,
+            title: str | None = None,
+        ) -> bool:
+            if data is not None:
+                entry.data = dict(data)
+            if options is not None:
+                entry.options = dict(options)
+            if unique_id is not None:
+                entry.unique_id = unique_id
+            if title is not None:
+                entry.title = title
+            for listener in list(getattr(entry, "update_listeners", [])):
+                if self._hass is not None:
+                    self._hass.async_create_task(listener(self._hass, entry))
+            return True
+
     class HomeAssistant:
         def __init__(self) -> None:
             self.tasks: list[Any] = []
             self.services = _ServiceRegistry()
-            self.config_entries = _ConfigEntriesManager()
+            self.config_entries = _ConfigEntriesManager(self)
 
         def async_create_task(self, coro: Any) -> Any:
             task = asyncio.create_task(coro)
@@ -168,10 +319,14 @@ def install_stubs() -> None:
     class HomeAssistantError(Exception):
         pass
 
+    class ServiceValidationError(HomeAssistantError):
+        pass
+
     class ConfigEntryNotReady(HomeAssistantError):
         pass
 
     exc_mod.HomeAssistantError = HomeAssistantError
+    exc_mod.ServiceValidationError = ServiceValidationError
     exc_mod.ConfigEntryNotReady = ConfigEntryNotReady
 
     # homeassistant.config_entries
@@ -201,11 +356,11 @@ def install_stubs() -> None:
             self.unique_id = unique_id
             self.runtime_data: Any = None
             self._unload_cbs: list[Any] = []
-            self._update_listeners: list[Any] = []
+            self.update_listeners: list[Any] = []
 
         def add_update_listener(self, cb: Any) -> Any:
-            self._update_listeners.append(cb)
-            return lambda: self._update_listeners.remove(cb)
+            self.update_listeners.append(cb)
+            return lambda: self.update_listeners.remove(cb)
 
         def async_on_unload(self, cb: Any) -> None:
             self._unload_cbs.append(cb)
@@ -258,10 +413,45 @@ def install_stubs() -> None:
         ) -> dict[str, Any]:
             return {"type": "create_entry", "title": title, "data": data}
 
+        def async_update_and_abort(
+            self,
+            entry: ConfigEntry,
+            *,
+            data: dict[str, Any] | None = None,
+            data_updates: dict[str, Any] | None = None,
+            unique_id: str | None = None,
+            reason: str = "reconfigure_successful",
+            **kwargs: Any,
+        ) -> dict[str, Any]:
+            new_data = dict(data) if data is not None else (
+                {**entry.data, **data_updates} if data_updates is not None else None
+            )
+            if self.hass is not None:
+                self.hass.config_entries.async_update_entry(
+                    entry, data=new_data, unique_id=unique_id
+                )
+            else:
+                if new_data is not None:
+                    entry.data = new_data
+                if unique_id is not None:
+                    entry.unique_id = unique_id
+            return {
+                "type": "abort",
+                "reason": reason,
+                "data": dict(entry.data),
+            }
+
         def async_update_reload_and_abort(
             self, entry: ConfigEntry, *, data_updates: dict[str, Any]
         ) -> dict[str, Any]:
-            entry.data.update(data_updates)
+            new_data = {**entry.data, **data_updates}
+            if self.hass is not None:
+                self.hass.config_entries.async_update_entry(entry, data=new_data)
+                self.hass.async_create_task(
+                    self.hass.config_entries.async_reload(entry.entry_id)
+                )
+            else:
+                entry.data = new_data
             return {
                 "type": "abort",
                 "reason": "reconfigure_successful",
@@ -315,19 +505,32 @@ def install_stubs() -> None:
     dr_mod = _pkg("homeassistant.helpers.device_registry")
     dr_mod.CONNECTION_NETWORK_MAC = "mac"
 
-    class DeviceInfo(dict):
-        __dataclass_fields__ = {"via_device_id": True, "connections": True}
+    @dataclass
+    class DeviceInfo:
+        identifiers: Any = None
+        connections: Any = None
+        name: str | None = None
+        manufacturer: str | None = None
+        model: str | None = None
+        sw_version: str | None = None
+        hw_version: str | None = None
+        serial_number: str | None = None
+        suggested_area: str | None = None
+        via_device: Any = None
+        via_device_id: str | None = None
 
     class _DeviceRegistryStub:
         def __init__(self) -> None:
             self._next_id = 0
-            self.devices: dict[str, dict[str, Any]] = {}
+            self.devices: dict[str, Any] = {}
 
         def async_get_or_create(self, **kwargs: Any) -> Any:
-            self._next_id += 1
-            dev_id = f"dev_{self._next_id}"
-            self.devices[dev_id] = dict(kwargs)
-            return types.SimpleNamespace(id=dev_id, **kwargs)
+            key = repr(sorted(kwargs.get("identifiers") or []))
+            if key not in self.devices:
+                self._next_id += 1
+                dev_id = f"dev_{self._next_id}"
+                self.devices[key] = types.SimpleNamespace(id=dev_id, **kwargs)
+            return self.devices[key]
 
     dr_mod.DeviceInfo = DeviceInfo
     dr_mod.async_get = lambda hass: (
@@ -379,13 +582,106 @@ def install_stubs() -> None:
     ep_mod.AddEntitiesCallback = Any
 
     cv_mod = _pkg("homeassistant.helpers.config_validation")
-    cv_mod.string = str
-    cv_mod.boolean = bool
+
+    def _cv_string(value: Any) -> str:
+        import voluptuous as vol
+
+        if value is None or isinstance(value, (dict, list, set)):
+            raise vol.Invalid("string value is None or container")
+        return str(value)
+
+    def _cv_boolean(value: Any) -> bool:
+        import voluptuous as vol
+
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("1", "true", "yes", "on", "enable"):
+                return True
+            if low in ("0", "false", "no", "off", "disable"):
+                return False
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return bool(value)
+        raise vol.Invalid(f"invalid boolean value {value!r}")
+
+    cv_mod.string = _cv_string
+    cv_mod.boolean = _cv_boolean
     cv_mod.ensure_list = lambda x: x if isinstance(x, list) else [x]
     cv_mod.config_entry_only_config_schema = lambda domain: (lambda cfg: cfg)
 
     typ_mod = _pkg("homeassistant.helpers.typing")
     typ_mod.ConfigType = dict[str, Any]
+
+    # homeassistant.helpers.service
+    svc_mod = _pkg("homeassistant.helpers.service")
+
+    def async_register_admin_service(
+        hass: Any,
+        domain: str,
+        service: str,
+        service_func: Any,
+        schema: Any = None,
+        supports_response: Any = None,
+    ) -> None:
+        hass.services.async_register(
+            domain,
+            service,
+            service_func,
+            schema=schema,
+            supports_response=supports_response,
+            admin_only=True,
+        )
+
+    svc_mod.async_register_admin_service = async_register_admin_service
+
+    # homeassistant.helpers.debounce
+    deb_mod = _pkg("homeassistant.helpers.debounce")
+
+    class Debouncer:
+        def __class_getitem__(cls, item: Any) -> type:
+            return cls
+
+        def __init__(
+            self,
+            hass: Any,
+            logger: Any,
+            *,
+            cooldown: float,
+            immediate: bool,
+            function: Any = None,
+        ) -> None:
+            self.hass = hass
+            self.logger = logger
+            self.cooldown = cooldown
+            self.immediate = immediate
+            self.function = function
+            self._timer_task: asyncio.Task[Any] | None = None
+            self.call_count: int = 0
+            self.executed_count: int = 0
+            self.shutdown_called: bool = False
+
+        async def async_call(self) -> None:
+            self.call_count += 1
+            if self.function is None:
+                return
+            if self._timer_task is not None and not self._timer_task.done():
+                self._timer_task.cancel()
+
+            async def _delayed() -> None:
+                await asyncio.sleep(self.cooldown)
+                self.executed_count += 1
+                await self.function()
+
+            self._timer_task = asyncio.create_task(_delayed())
+
+        def async_shutdown(self) -> None:
+            self.shutdown_called = True
+            if self._timer_task is not None and not self._timer_task.done():
+                self._timer_task.cancel()
+                self._timer_task = None
+
+    deb_mod.Debouncer = Debouncer
 
     # homeassistant.helpers.update_coordinator
     uc_mod = _pkg("homeassistant.helpers.update_coordinator")
@@ -405,12 +701,14 @@ def install_stubs() -> None:
             name: str,
             update_interval: Any = None,
             config_entry: Any = None,
+            request_refresh_debouncer: Any = None,
         ) -> None:
             self.hass = hass
             self.logger = logger
             self.name = name
             self.update_interval = update_interval
             self.config_entry = config_entry
+            self._debounced_refresh = request_refresh_debouncer
             self.data: Any = None
             self.last_update_success = True
             self._listeners: list[Any] = []
@@ -421,6 +719,9 @@ def install_stubs() -> None:
             self.last_update_success = True
             for cb in list(self._listeners):
                 cb()
+
+        async def _async_update_data(self) -> Any:
+            raise NotImplementedError
 
         async def async_config_entry_first_refresh(self) -> None:
             try:
@@ -596,6 +897,7 @@ def install_stubs() -> None:
 
     class BinarySensorDeviceClass(StrEnum):
         RUNNING = "running"
+        POWER = "power"
         OPENING = "opening"
         COLD = "cold"
         PROBLEM = "problem"

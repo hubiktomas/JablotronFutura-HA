@@ -11,7 +11,10 @@ install_stubs()
 from homeassistant.components.climate import HVACAction, HVACMode  # noqa: E402
 from homeassistant.config_entries import ConfigEntry  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
-from homeassistant.exceptions import HomeAssistantError  # noqa: E402
+from homeassistant.exceptions import (  # noqa: E402
+    HomeAssistantError,
+    ServiceValidationError,
+)
 
 from custom_components.jablotron_futura import (  # noqa: E402
     binary_sensor,
@@ -123,11 +126,18 @@ class TestAllEntityPlatforms(unittest.IsolatedAsyncioTestCase):
             coord.data.heating_power = 0
             coord.data.cooling_enabled = False
             coord.data.air_flow = 0
-            coord.data.mode_mask = 0
+            coord.data.fan_rpm_supply = 0
+            coord.data.fan_rpm_exhaust = 0
+            # Even if mode_bit(8) is set, zero airflow & zero RPM must report IDLE (not FAN)
+            coord.data.mode_mask = 1 << 8
             self.assertEqual(cl.hvac_action, HVACAction.IDLE)
             coord.data.ventilation_level = 0
             self.assertEqual(cl.hvac_action, HVACAction.OFF)
             self.assertEqual(cl.hvac_mode, HVACMode.OFF)
+            # Unknown ventilation level (e.g. HR 0 = 9) returns None rather than bogus "auto"
+            coord.data.ventilation_level = 9
+            self.assertIsNone(cl.fan_mode)
+            coord.data.ventilation_level = 6
             # Exercise remaining preset_mode & hvac_mode branches
             await cl.async_set_hvac_mode(HVACMode.COOL)
             self.assertEqual(cl.hvac_mode, HVACMode.COOL)
@@ -148,7 +158,7 @@ class TestAllEntityPlatforms(unittest.IsolatedAsyncioTestCase):
             fn = fans[0]
             self.assertTrue(fn.is_on)
             self.assertEqual(fn.preset_mode, "auto")
-            self.assertEqual(fn.percentage, 42)  # supply PWM in auto mode
+            self.assertIsNone(fn.percentage)  # Auto mode reports None rather than PWM
             await fn.async_set_percentage(60)
             self.assertEqual(futura_srv.holding_regs[0], 3)
             self.assertEqual(fn.percentage, 60)
@@ -455,9 +465,154 @@ class TestAllEntityPlatforms(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(bin_map["aa:11:bb:22:cc:33_warn_filter_clogged"].is_on)
             self.assertTrue(bin_map["aa:11:bb:22:cc:33_cfg_variobreeze_supported"].is_on)
             self.assertTrue(bin_map["aa:11:bb:22:cc:33_cfg_coolbreeze_supported"].is_on)
+            # Static cfg_*, raw dig_in_*, and internal mbdev_stat_* disabled by default
+            self.assertFalse(bin_map["aa:11:bb:22:cc:33_cfg_variobreeze_supported"]._attr_entity_registry_enabled_default)
+            self.assertFalse(bin_map["aa:11:bb:22:cc:33_dig_in_boost"]._attr_entity_registry_enabled_default)
+            self.assertFalse(sens_map["aa:11:bb:22:cc:33_mbdev_stat_reads"]._attr_entity_registry_enabled_default)
         finally:
             await coord.async_shutdown_clients()
             await srv.stop()
+
+    async def test_dynamic_peripherals_vzv_availability_and_parallel_updates(self) -> None:
+        """Late-arriving peripherals register dynamically; vanished ones & VZV go unavailable; PARALLEL_UPDATES=0."""
+        for mod in (climate, fan, select, switch, number, button, sensor, binary_sensor):
+            self.assertEqual(mod.PARALLEL_UPDATES, 0)
+
+        srv = build_futura_mock_server(with_variobreeze=True)
+        await srv.start()
+        hass = HomeAssistant()
+        entry = ConfigEntry(entry_id="e_dyn", unique_id="aa:11:bb:22:cc:33")
+        client = AsyncModbusClient("127.0.0.1", srv.port, unit_id=1, protocol=PROTOCOL_TCP)
+        coord = FuturaCoordinator(hass, entry, client)
+        coord.data = await coord.async_fetch_snapshot()
+        entry.runtime_data = coord
+
+        try:
+            sensors: list = []
+            numbers: list = []
+            selects: list = []
+            switches: list = []
+            await sensor.async_setup_entry(hass, entry, sensors.extend)
+            await number.async_setup_entry(hass, entry, numbers.extend)
+            await select.async_setup_entry(hass, entry, selects.extend)
+            await switch.async_setup_entry(hass, entry, switches.extend)
+
+            self.assertNotIn("aa:11:bb:22:cc:33_alfa_2_co2", {s._attr_unique_id for s in sensors})
+            self.assertNotIn(
+                "aa:11:bb:22:cc:33_alfa_2_temp_offset", {n._attr_unique_id for n in numbers}
+            )
+
+            # Hot-plug ALFA #2 and remove ALFA #1 on next periodic peripheral refresh
+            srv.input_regs[75] = 0b00000010  # only ALFA #2
+            for a in range(160, 166):
+                srv.input_regs[a] = 0
+            srv.input_regs[170], srv.input_regs[171], srv.input_regs[172] = 32, 0, 810
+            srv.input_regs[173], srv.input_regs[174], srv.input_regs[175] = (
+                encode_int16(230),
+                450,
+                encode_int16(250),
+            )
+            coord._peripherals_next_probe = 0.0
+            new_snap = await coord.async_fetch_snapshot()
+            coord.async_set_updated_data(new_snap)
+
+            sens_map = {s._attr_unique_id: s for s in sensors}
+            num_map = {n._attr_unique_id: n for n in numbers}
+            # ALFA #2 entities dynamically added & available
+            self.assertIn("aa:11:bb:22:cc:33_alfa_2_co2", sens_map)
+            self.assertEqual(sens_map["aa:11:bb:22:cc:33_alfa_2_co2"].native_value, 810)
+            self.assertTrue(sens_map["aa:11:bb:22:cc:33_alfa_2_co2"].available)
+            self.assertIn("aa:11:bb:22:cc:33_alfa_2_temp_offset", num_map)
+            self.assertTrue(num_map["aa:11:bb:22:cc:33_alfa_2_temp_offset"].available)
+            # Vanished ALFA #1 entities now report unavailable
+            self.assertFalse(sens_map["aa:11:bb:22:cc:33_alfa_1_co2"].available)
+            self.assertFalse(num_map["aa:11:bb:22:cc:33_alfa_1_temp_offset"].available)
+
+            # VZV entities go unavailable when vzv_available becomes False
+            sel_map = {s._attr_unique_id: s for s in selects}
+            sw_map = {s._attr_unique_id: s for s in switches}
+            coord.data.vzv_available = False
+            coord.data.vzv_cb_priority_control = None
+            coord.data.vzv_kitchenhood_normally_open = None
+            coord.data.vzv_boost_volume_per_run = None
+            self.assertFalse(sel_map["aa:11:bb:22:cc:33_vzv_cb_priority"].available)
+            self.assertFalse(sw_map["aa:11:bb:22:cc:33_vzv_kitchenhood_normally_open"].available)
+            self.assertFalse(num_map["aa:11:bb:22:cc:33_vzv_boost_volume"].available)
+        finally:
+            await coord.async_shutdown_clients()
+            await srv.stop()
+
+    async def test_non_finite_writes_rejected_and_preset_parity_across_platforms(self) -> None:
+        """NaN/+inf/-inf raise ServiceValidationError with zero writes; climate/fan/button presets match."""
+        futura_srv = build_futura_mock_server(with_coolbreeze=True, with_variobreeze=True)
+        uti_srv = build_uti_mock_server(protocol=PROTOCOL_RTU_OVER_TCP)
+        await futura_srv.start()
+        await uti_srv.start()
+
+        hass = HomeAssistant()
+        entry = ConfigEntry(entry_id="e_finite", unique_id="aa:11:bb:22:cc:33")
+        f_client = AsyncModbusClient("127.0.0.1", futura_srv.port, unit_id=1, protocol=PROTOCOL_TCP)
+        cb_client = AsyncModbusClient(
+            "127.0.0.1", uti_srv.port, unit_id=5, protocol=PROTOCOL_RTU_OVER_TCP
+        )
+        coord = FuturaCoordinator(
+            hass,
+            entry,
+            f_client,
+            external_buttons_count=1,
+            preset_durations=PresetDurations(boost=1500, party=10800),
+            coolbreeze_client=cb_client,
+            coolbreeze_allow_control=True,
+        )
+        coord.data = await coord.async_fetch_snapshot()
+        entry.runtime_data = coord
+
+        try:
+            climates: list = []
+            fans: list = []
+            numbers: list = []
+            buttons: list = []
+            await climate.async_setup_entry(hass, entry, climates.extend)
+            await fan.async_setup_entry(hass, entry, fans.extend)
+            await number.async_setup_entry(hass, entry, numbers.extend)
+            await button.async_setup_entry(hass, entry, buttons.extend)
+
+            cl = climates[0]
+            fn = fans[0]
+            num_map = {n._attr_unique_id: n for n in numbers}
+            btn_map = {b._attr_unique_id: b for b in buttons}
+
+            # 1. Non-finite floats rejected cleanly across climate & all 4 number subclasses
+            writes_before = len(futura_srv.write_log) + len(uti_srv.write_log)
+            for bad in (float("nan"), float("inf"), float("-inf")):
+                with self.assertRaises(ServiceValidationError):
+                    await cl.async_set_temperature(temperature=bad)
+                with self.assertRaises(ServiceValidationError):
+                    await cl.async_set_humidity(bad)  # type: ignore[arg-type]
+                with self.assertRaises(ServiceValidationError):
+                    await num_map["aa:11:bb:22:cc:33_target_temperature"].async_set_native_value(bad)
+                with self.assertRaises(ServiceValidationError):
+                    await num_map["aa:11:bb:22:cc:33_ext_btn_1_duration"].async_set_native_value(bad)
+                with self.assertRaises(ServiceValidationError):
+                    await num_map["aa:11:bb:22:cc:33_alfa_1_temp_offset"].async_set_native_value(bad)
+                with self.assertRaises(ServiceValidationError):
+                    await num_map["aa:11:bb:22:cc:33_coolbreeze_demanded_capacity"].async_set_native_value(bad)
+            self.assertEqual(len(futura_srv.write_log) + len(uti_srv.write_log), writes_before)
+
+            # 2. Climate preset, Fan preset, and Button write identical HR 1..5 state
+            for trigger in (
+                lambda: cl.async_set_preset_mode("boost"),
+                lambda: fn.async_set_preset_mode("boost"),
+                lambda: btn_map["aa:11:bb:22:cc:33_start_boost"].async_press(),
+            ):
+                await btn_map["aa:11:bb:22:cc:33_cancel_timed_modes"].async_press()
+                self.assertEqual(futura_srv.holding_regs[1], 0)
+                await trigger()
+                self.assertEqual(futura_srv.holding_regs[1], 1500)
+        finally:
+            await coord.async_shutdown_clients()
+            await futura_srv.stop()
+            await uti_srv.stop()
 
 
 if __name__ == "__main__":

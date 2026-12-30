@@ -34,6 +34,7 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     CONF_ACCESS_CODE,
+    CONF_ALLOW_RAW_WRITES,
     CONF_CLEAR_ACCESS_CODE,
     CONF_CLOSE_AFTER_POLL,
     CONF_COOLBREEZE_ALLOW_CONTROL,
@@ -55,6 +56,7 @@ from .const import (
     CONF_TIMEOUT,
     CONF_UNIT_ID,
     CONF_WORD_ORDER,
+    DEFAULT_ALLOW_RAW_WRITES,
     DEFAULT_BOOST_DURATION,
     DEFAULT_CIRCULATION_DURATION,
     DEFAULT_CLOSE_AFTER_POLL,
@@ -79,6 +81,7 @@ from .const import (
     MAX_NIGHT_DURATION,
     MAX_OVERPRESSURE_DURATION,
     MAX_PARTY_DURATION,
+    MIN_SCAN_INTERVAL,
     PROTOCOL_RTU_OVER_TCP,
     PROTOCOL_TCP,
     WORD_ORDER_AUTO,
@@ -97,16 +100,18 @@ from .registers import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-_HOST_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]{1,253}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
 
 
 def _validate_host(raw: Any) -> str:
-    """Validate an IPv4/IPv6 address or hostname without URL schemes or control characters."""
+    """Validate an IPv4/IPv6 address or hostname without URL schemes, brackets, or control chars."""
     text = str(raw or "").strip()
     if (
         not text
         or "://" in text
         or "/" in text
+        or "[" in text
+        or "]" in text
         or any(ch.isspace() or ord(ch) < 32 for ch in text)
         or not _HOST_RE.match(text)
     ):
@@ -379,6 +384,16 @@ class JablotronFuturaConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    def _finish_reconfigure(
+        self, entry: ConfigEntry, **update_kwargs: Any
+    ) -> ConfigFlowResult:
+        """Update config entry on reconfigure and recover unloaded entries with one reload."""
+        has_listeners = bool(getattr(entry, "update_listeners", None))
+        result = self.async_update_and_abort(entry, **update_kwargs)
+        if not has_listeners and self.hass is not None:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return result
+
     async def async_step_coolbreeze(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -429,9 +444,11 @@ class JablotronFuturaConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_COOLBREEZE_ALLOW_CONTROL: cb_allow_ctrl,
                 }
                 if self._reconfiguring:
-                    return self.async_update_reload_and_abort(
-                        self._get_reconfigure_entry(), data_updates=full_data
-                    )
+                    entry = self._get_reconfigure_entry()
+                    update_kwargs: dict[str, Any] = {"data": full_data}
+                    if getattr(self, "_reconfigure_upgrade_uid", None):
+                        update_kwargs["unique_id"] = self._reconfigure_upgrade_uid
+                    return self._finish_reconfigure(entry, **update_kwargs)
                 return self.async_create_entry(title=self._pending_title, data=full_data)
 
         return self.async_show_form(
@@ -488,9 +505,17 @@ class JablotronFuturaConfigFlow(ConfigFlow, domain=DOMAIN):
                         errors["base"] = "not_futura"
                     else:
                         unique_id, hw_stable = _build_unique_id(dev_info, host, port, unit_id)
+                        self._reconfigure_upgrade_uid: str | None = None
                         if hw_stable:
-                            await self.async_set_unique_id(unique_id)
-                            self._abort_if_unique_id_mismatch(reason="wrong_device")
+                            existing_uid = entry.unique_id or ""
+                            if existing_uid.startswith("futura_"):
+                                # Upgrade host-derived fallback unique_id to hardware MAC/serial
+                                await self.async_set_unique_id(unique_id)
+                                self._abort_if_unique_id_configured()
+                                self._reconfigure_upgrade_uid = unique_id
+                            else:
+                                await self.async_set_unique_id(unique_id)
+                                self._abort_if_unique_id_mismatch(reason="wrong_device")
 
                         self._pending_data = {
                             CONF_HOST: host,
@@ -502,13 +527,12 @@ class JablotronFuturaConfigFlow(ConfigFlow, domain=DOMAIN):
                         }
                         if coolbreeze_enabled:
                             return await self.async_step_coolbreeze()
-                        return self.async_update_reload_and_abort(
-                            entry,
-                            data_updates={
-                                **self._pending_data,
-                                CONF_COOLBREEZE_HOST: "",
-                            },
-                        )
+                        # Replace data wholesale to strip stale CONF_COOLBREEZE_* keys;
+                        # _finish_reconfigure reloads exactly once (for both loaded & failed entries).
+                        update_kwargs: dict[str, Any] = {"data": self._pending_data}
+                        if self._reconfigure_upgrade_uid:
+                            update_kwargs["unique_id"] = self._reconfigure_upgrade_uid
+                        return self._finish_reconfigure(entry, **update_kwargs)
 
         defaults = dict(entry.data)
         defaults.pop(CONF_ACCESS_CODE, None)
@@ -544,6 +568,9 @@ class JablotronFuturaOptionsFlow(OptionsFlow):
                 CONF_DEFAULT_PARTY_DURATION: int(user_input[CONF_DEFAULT_PARTY_DURATION]),
                 CONF_EXTERNAL_BUTTONS_COUNT: int(user_input[CONF_EXTERNAL_BUTTONS_COUNT]),
                 CONF_EXTERNAL_SENSORS_COUNT: int(user_input[CONF_EXTERNAL_SENSORS_COUNT]),
+                CONF_ALLOW_RAW_WRITES: bool(
+                    user_input.get(CONF_ALLOW_RAW_WRITES, DEFAULT_ALLOW_RAW_WRITES)
+                ),
             }
             return self.async_create_entry(title="", data=cleaned)
 
@@ -554,7 +581,9 @@ class JablotronFuturaOptionsFlow(OptionsFlow):
                     CONF_SCAN_INTERVAL,
                     default=int(opts.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
                 ): NumberSelector(
-                    NumberSelectorConfig(min=3, max=300, step=1, mode=NumberSelectorMode.BOX)
+                    NumberSelectorConfig(
+                        min=MIN_SCAN_INTERVAL, max=300, step=1, mode=NumberSelectorMode.BOX
+                    )
                 ),
                 vol.Required(
                     CONF_WORD_ORDER,
@@ -647,6 +676,10 @@ class JablotronFuturaOptionsFlow(OptionsFlow):
                 ): NumberSelector(
                     NumberSelectorConfig(min=0, max=8, step=1, mode=NumberSelectorMode.BOX)
                 ),
+                vol.Optional(
+                    CONF_ALLOW_RAW_WRITES,
+                    default=bool(opts.get(CONF_ALLOW_RAW_WRITES, DEFAULT_ALLOW_RAW_WRITES)),
+                ): BooleanSelector(),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

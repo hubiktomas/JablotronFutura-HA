@@ -43,6 +43,7 @@ async def async_get_config_entry_diagnostics(
             "close_after_poll": coord.close_after_poll,
             "external_buttons_count": coord.external_buttons_count,
             "external_sensors_count": coord.external_sensors_count,
+            "allow_raw_writes": coord.allow_raw_writes,
             "coolbreeze_direct_enabled": coord.coolbreeze_client is not None,
             "coolbreeze_allow_control": coord.coolbreeze_allow_control,
         },

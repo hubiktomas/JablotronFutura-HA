@@ -29,6 +29,8 @@ from .entity import (
 )
 from .registers import FuturaData, list_set_bit_indices
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True)
 class _BinarySpec:
@@ -39,6 +41,7 @@ class _BinarySpec:
     icon: str | None = None
     entity_category: EntityCategory | None = None
     attrs_fn: Callable[[FuturaData], dict[str, Any]] | None = None
+    enabled_default: bool = True
 
 
 async def async_setup_entry(
@@ -84,9 +87,9 @@ async def async_setup_entry(
         ),
         _BinarySpec(
             "mode_powered_on",
-            "Unit Running",
+            "Not in Low-Consumption Mode",
             lambda d: d.mode_bit(8),
-            device_class=BinarySensorDeviceClass.RUNNING,
+            device_class=BinarySensorDeviceClass.POWER,
         ),
         _BinarySpec(
             "mode_filter_check",
@@ -336,85 +339,98 @@ async def async_setup_entry(
             device_class=BinarySensorDeviceClass.PROBLEM,
             entity_category=EntityCategory.DIAGNOSTIC,
         ),
-        # Hardware Capability flags (IR 15 `fut_config` bits 0..7)
+        # Hardware Capability flags (IR 15 `fut_config` bits 0..7) — disabled by default
         _BinarySpec(
             "cfg_internal_heating_supported",
             "Internal Heating Supported",
             lambda d: d.device_info.supports_internal_heating,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "cfg_coolbreeze_cooling_available",
             "CoolBreeze Cooling Available",
             lambda d: d.device_info.supports_coolbreeze_cooling,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "cfg_coolbreeze_heating_available",
             "CoolBreeze Heating Available",
             lambda d: d.device_info.supports_coolbreeze_heating,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "cfg_bypass_supported",
             "Bypass Supported",
             lambda d: d.device_info.supports_bypass,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "cfg_variobreeze_supported",
             "VarioBreeze Supported",
             lambda d: d.device_info.supports_variobreeze,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "cfg_circulation_supported",
             "Internal Circulation Supported",
             lambda d: d.device_info.supports_circulation,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "cfg_coolbreeze_supported",
             "CoolBreeze Supported",
             lambda d: d.device_info.supports_coolbreeze,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "cfg_exchanger_control_supported",
             "Heat Exchanger Control Supported",
             lambda d: d.device_info.supports_exchanger_control,
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
-        # Digital Inputs (IR 51)
+        # Digital Inputs (IR 51) — disabled by default
         _BinarySpec(
             "dig_in_user_button",
             "Digital Input User Button",
             lambda d: d.dig_input_bit(0),
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "dig_in_fact_button",
             "Digital Input Factory Button",
             lambda d: d.dig_input_bit(1),
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "dig_in_boost",
             "Digital Input Boost",
             lambda d: d.dig_input_bit(2),
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "dig_in_uin1",
             "Digital Input UIN1",
             lambda d: d.dig_input_bit(3),
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
         _BinarySpec(
             "dig_in_uin2",
             "Digital Input UIN2",
             lambda d: d.dig_input_bit(4),
             entity_category=EntityCategory.DIAGNOSTIC,
+            enabled_default=False,
         ),
     ]
 
@@ -587,6 +603,7 @@ class FuturaCallbackBinarySensor(FuturaEntity, BinarySensorEntity):
             device_info=device_info,
             icon=spec.icon,
             entity_category=spec.entity_category,
+            enabled_default=spec.enabled_default,
         )
         if spec.device_class is not None:
             self._attr_device_class = spec.device_class

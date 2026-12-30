@@ -73,10 +73,22 @@ class MockModbusServer:
     ir_composites: tuple[tuple[int, int], ...] = ()
     hr_composites: tuple[tuple[int, int], ...] = ()
     strict_uti_config_block: bool = False
+    response_delay_s: float = 0.0
+    transient_exceptions: dict[tuple[int, int], list[int]] = field(default_factory=dict)
+    corrupt_rtu_crc_count: int = 0
+    wrong_next_tcp_tx_id: bool = False
+    truncate_next_response_bytes: int | None = None
+    drop_next_write_response_s: float = 0.0
+    read_count: int = 0
     write_log: list[tuple[int, int, list[int]]] = field(default_factory=list)
     _server: asyncio.Server | None = None
     _writers: set[asyncio.StreamWriter] = field(default_factory=set)
     port: int = 0
+
+    def drop_all_clients(self) -> None:
+        """Abruptly close all active client sockets (simulates peer TCP disconnect)."""
+        for writer in list(self._writers):
+            writer.close()
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle_client, "127.0.0.1", 0)
@@ -88,11 +100,22 @@ class MockModbusServer:
             self._server.close()
             for writer in list(self._writers):
                 writer.close()
+            for writer in list(self._writers):
+                with suppress(Exception):
+                    await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
             await self._server.wait_closed()
             self._server = None
+            await asyncio.sleep(0)
 
     def _process_pdu(self, pdu: bytes) -> bytes:
         fc = pdu[0]
+        if fc in (FC_READ_INPUT_REGISTERS, FC_READ_HOLDING_REGISTERS):
+            addr, count = struct.unpack(">HH", pdu[1:5])
+            self.read_count += 1
+            exc_queue = self.transient_exceptions.get((fc, addr))
+            if exc_queue:
+                return bytes([fc | 0x80, exc_queue.pop(0)])
+
         if fc == FC_READ_INPUT_REGISTERS:
             addr, count = struct.unpack(">HH", pdu[1:5])
             if _splits_composite(addr, count, self.ir_composites):
@@ -166,8 +189,28 @@ class MockModbusServer:
                         if uid != self.unit_id
                         else self._process_pdu(pdu)
                     )
-                    resp_hdr = struct.pack(">HHHB", tx_id, proto, len(resp_pdu) + 1, uid)
-                    writer.write(resp_hdr + resp_pdu)
+                    if self.response_delay_s > 0:
+                        await asyncio.sleep(self.response_delay_s)
+                    if (
+                        pdu[0] in (FC_WRITE_SINGLE_REGISTER, FC_WRITE_MULTIPLE_REGISTERS)
+                        and self.drop_next_write_response_s > 0
+                    ):
+                        delay = self.drop_next_write_response_s
+                        self.drop_next_write_response_s = 0.0
+                        await asyncio.sleep(delay)
+                    resp_tx_id = tx_id
+                    if self.wrong_next_tcp_tx_id:
+                        self.wrong_next_tcp_tx_id = False
+                        resp_tx_id = (tx_id % 0xFFFF) + 1
+                    resp_hdr = struct.pack(">HHHB", resp_tx_id, proto, len(resp_pdu) + 1, uid)
+                    frame = resp_hdr + resp_pdu
+                    if self.truncate_next_response_bytes is not None:
+                        n = self.truncate_next_response_bytes
+                        self.truncate_next_response_bytes = None
+                        writer.write(frame[:n])
+                        await writer.drain()
+                        return
+                    writer.write(frame)
                     await writer.drain()
                 else:
                     # Modbus RTU over TCP
@@ -199,9 +242,24 @@ class MockModbusServer:
                         if uid != self.unit_id
                         else self._process_pdu(payload[1:])
                     )
+                    if self.response_delay_s > 0:
+                        await asyncio.sleep(self.response_delay_s)
                     resp_body = bytes([uid]) + resp_pdu
-                    writer.write(resp_body + struct.pack("<H", crc16_modbus(resp_body)))
+                    crc = crc16_modbus(resp_body)
+                    if self.corrupt_rtu_crc_count > 0:
+                        self.corrupt_rtu_crc_count -= 1
+                        crc ^= 0xFFFF
+                    frame = resp_body + struct.pack("<H", crc)
+                    if self.truncate_next_response_bytes is not None:
+                        n = self.truncate_next_response_bytes
+                        self.truncate_next_response_bytes = None
+                        writer.write(frame[:n])
+                        await writer.drain()
+                        return
+                    writer.write(frame)
                     await writer.drain()
+        except (ConnectionError, OSError):
+            return
         finally:
             self._writers.discard(writer)
             writer.close()

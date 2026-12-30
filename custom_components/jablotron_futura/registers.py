@@ -381,18 +381,33 @@ def decode_version_uint32(raw: int) -> str:
     return str(int(raw))
 
 
+def decode_temp_tenths(
+    raw_u16: int,
+    *,
+    extra_sentinels: Sequence[int] = (),
+    reject_ffff: bool = False,
+) -> float | None:
+    """Decode a signed 16-bit 0.1°C register, filtering common Modbus sensor sentinels."""
+    masked = raw_u16 & 0xFFFF
+    if reject_ffff and masked == 0xFFFF:
+        return None
+    signed = decode_int16(masked)
+    if signed in (-32768, 32767) or signed in extra_sentinels:
+        return None
+    return round(signed / 10.0, 1)
+
+
 def detect_word_order(
     sys_regs: Sequence[int], bus_regs: Sequence[int] | None = None
 ) -> str:
     """Heuristically detect uint32 word order (big=ABCD vs little=CDAB) from Futura blocks.
 
-    Uses multiple independent invariants from FU_DOC_TCP_CS40.pdf:
-    - `fut_mode` (IR 16-17): only bits 0..22 exist (bits 23..31 are always 0),
-      and bit 8 (powered_on) is typically set in the low 16-bit word.
-    - `fut_error` (IR 18-19): only bits 0..12 exist (high 16-bit word is always 0).
-    - `fut_warning` (IR 20-21): only bits 0..13 exist (high 16-bit word is always 0).
-    - `mbdev_connected_mk_sens` (IR 67-68): only bits 0..7 exist (high word is always 0).
+    Uses firmware-stable invariants (avoiding error/warning high-word assumptions that may
+    hold active flags on newer Futura firmware):
     - `sys_regmap_version` (IR 12-13): small version integer (high word is 0).
+    - `fut_mode` (IR 16-17): bits 24..31 (0xFF00 in the high word) are unused even in v5.0+.
+    - `mbdev_connected_mk_sens` (IR 67-68): only bits 0..7 exist (high word is 0).
+    - Defaults to WORD_ORDER_LITTLE (CDAB / HA `swap: word`), confirmed on real hardware.
     """
     big_votes = 0
     little_votes = 0
@@ -405,27 +420,25 @@ def detect_word_order(
             little_votes += weight
 
     if len(sys_regs) >= 22:
-        # fut_mode (16-17): upper 9 bits (bits 23..31) must be 0 in the high word.
+        # sys_regmap_version (12-13): small integer (e.g. 4 or 5), strongest invariant
+        _vote_low_only(sys_regs[12], sys_regs[13], weight=4)
+
+        # fut_mode (16-17): upper byte of high word (bits 24..31) is always 0
         m0, m1 = sys_regs[16], sys_regs[17]
-        m0_valid_hi = (m0 & 0xFF80) == 0
-        m1_valid_hi = (m1 & 0xFF80) == 0
+        m0_valid_hi = (m0 & 0xFF00) == 0
+        m1_valid_hi = (m1 & 0xFF00) == 0
         if m0_valid_hi and not m1_valid_hi:
             big_votes += 3
         elif m1_valid_hi and not m0_valid_hi:
             little_votes += 3
         elif m0 == 0 and m1 != 0:
-            big_votes += 2
+            big_votes += 1
         elif m0 != 0 and m1 == 0:
-            little_votes += 2
-
-        # fut_error (18-19), fut_warning (20-21), sys_regmap_version (12-13)
-        _vote_low_only(sys_regs[18], sys_regs[19], weight=2)
-        _vote_low_only(sys_regs[20], sys_regs[21], weight=2)
-        _vote_low_only(sys_regs[12], sys_regs[13], weight=2)
+            little_votes += 1
 
     if bus_regs is not None and len(bus_regs) >= 9:
-        # mbdev_connected_mk_sens (IR 67-68 -> offsets 7-8 in block 60..75): only bits 0..7 used
-        _vote_low_only(bus_regs[7], bus_regs[8], weight=2)
+        # mbdev_connected_mk_sens (IR 67-68 -> offsets 7-8 in block 60..75): bits 0..7 only
+        _vote_low_only(bus_regs[7], bus_regs[8], weight=3)
 
     if big_votes > little_votes:
         return WORD_ORDER_BIG
@@ -433,9 +446,13 @@ def detect_word_order(
     return WORD_ORDER_LITTLE
 
 
-def decode_active_bits(bitmask: int, bit_map: dict[int, str]) -> list[str]:
-    """Return ordered list of descriptions for all set bits present in `bit_map`."""
-    return [label for bit, label in bit_map.items() if bitmask & (1 << bit)]
+def decode_active_bits(bitmask: int, bit_map: dict[int, str], *, max_bits: int = 32) -> list[str]:
+    """Return ordered list of descriptions for all set bits, including unknown bits."""
+    labels: list[str] = []
+    for bit in range(max_bits):
+        if bitmask & (1 << bit):
+            labels.append(bit_map.get(bit, f"Unknown flag (bit {bit})"))
+    return labels
 
 
 def count_set_bits(bitmask: int, width: int = 32) -> int:
@@ -689,10 +706,10 @@ class FuturaData:
 
     # VarioBreeze Holding Registers (HR 20..23)
     vzv_available: bool = False
-    vzv_cb_priority_control: int = 0
-    vzv_kitchenhood_normally_open: bool = False
-    vzv_boost_volume_per_run: int = 50
-    vzv_kitchenhood_boost_volume: int = 120
+    vzv_cb_priority_control: int | None = None
+    vzv_kitchenhood_normally_open: bool | None = None
+    vzv_boost_volume_per_run: int | None = None
+    vzv_kitchenhood_boost_volume: int | None = None
 
     # Connected Bus Peripherals
     ui_controllers: dict[int, PeripheralReading] = field(default_factory=dict)
@@ -809,18 +826,15 @@ def decode_peripheral_input(
     mb_addr = regs[0]
     options = regs[1]
     co2_raw = regs[2]
-    temp_raw = decode_int16(regs[3])
     humi_raw = regs[4]
 
     co2_ppm = None if co2_raw == 0xFFFF else int(co2_raw)
-    temp_c = None if temp_raw in (-990, -32768, 32767) else round(temp_raw / 10.0, 1)
+    temp_c = decode_temp_tenths(regs[3], extra_sentinels=(-990,), reject_ffff=True)
     humi_pct = None if humi_raw == 0xFFFF or humi_raw > 1000 else round(humi_raw / 10.0, 1)
 
     ntc_temp: float | None = None
     if kind == "alfa" and len(regs) >= 6:
-        ntc_raw = decode_int16(regs[5])
-        if ntc_raw not in (-990, -32768, 32767, -1):
-            ntc_temp = round(ntc_raw / 10.0, 1)
+        ntc_temp = decode_temp_tenths(regs[5], extra_sentinels=(-990,), reject_ffff=True)
 
     return PeripheralReading(
         slot=slot,
@@ -919,8 +933,8 @@ def decode_uti_inverter(
     cpower = int(ir_regs[1])
     err_raw = int(ir_regs[2])
     err_short, err_desc = decode_uti_error(err_raw)
-    temp_exch = round(decode_int16(ir_regs[3]) / 10.0, 1)
-    temp_out = round(decode_int16(ir_regs[4]) / 10.0, 1)
+    temp_exch = decode_temp_tenths(ir_regs[3])
+    temp_out = decode_temp_tenths(ir_regs[4])
     fwver = decode_uti_firmware(ir_regs[5])
 
     state = CoolBreezeInverterState(
