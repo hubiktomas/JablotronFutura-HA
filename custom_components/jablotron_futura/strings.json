@@ -35,10 +35,10 @@
         "title": "Reconfigure Jablotron Futura",
         "description": "Update network settings, optional Modbus access code, or optional direct CoolBreeze UTI-INV-485(E) link while preserving entity history.",
         "data": {
-          "host": "Futura IP address or hostname",
-          "port": "Modbus TCP port",
-          "unit_id": "Modbus unit (slave) ID",
-          "timeout": "Modbus timeout (seconds)",
+          "host": "[%key:component::jablotron_futura::config::step::user::data::host%]",
+          "port": "[%key:component::jablotron_futura::config::step::user::data::port%]",
+          "unit_id": "[%key:component::jablotron_futura::config::step::user::data::unit_id%]",
+          "timeout": "[%key:component::jablotron_futura::config::step::user::data::timeout%]",
           "access_code": "New Modbus access code (leave blank to keep current)",
           "clear_access_code": "Clear stored Modbus access code",
           "coolbreeze_enabled": "Configure direct CoolBreeze UTI-INV-485(E) Modbus link"

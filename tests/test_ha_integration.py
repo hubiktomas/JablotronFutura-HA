@@ -54,6 +54,11 @@ if _HAS_REAL_HA:
     )
     from tests.mock_modbus_server import build_futura_mock_server, build_uti_mock_server
 
+    @pytest.fixture(autouse=True, scope="session")
+    def mock_bluetooth_adapters():
+        """Override upstream phcc autouse bluetooth fixture (unneeded here & broken with habluetooth 10.x)."""
+        yield
+
     @pytest.fixture(autouse=True)
     def auto_enable_custom_integrations(enable_custom_integrations):
         """Enable loading custom_components/jablotron_futura in real HA Core."""

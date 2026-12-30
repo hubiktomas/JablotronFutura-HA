@@ -776,7 +776,30 @@ class TestCoordinatorAndServices(unittest.IsolatedAsyncioTestCase):
         s_data = json.loads(strings_raw)
         e_data = json.loads(en_raw)
         c_data = json.loads(cs_raw)
-        self.assertEqual(s_data, e_data)
+
+        # Runtime translation files must never ship unresolved [%key:...%] references
+        self.assertNotIn("[%key:", en_raw)
+        self.assertNotIn("[%key:", cs_raw)
+
+        # Resolve Hassfest [%key:component::jablotron_futura::...%] refs in strings.json
+        # and verify resolved strings.json matches translations/en.json identically.
+        key_ref_re = re.compile(r"^\[%key:component::jablotron_futura::(.+)%\]$")
+
+        def _resolve_refs(obj: object) -> object:
+            if isinstance(obj, dict):
+                return {k: _resolve_refs(v) for k, v in obj.items()}
+            if isinstance(obj, str) and (m := key_ref_re.match(obj)):
+                cur: object = s_data
+                for part in m.group(1).split("::"):
+                    self.assertIsInstance(cur, dict)
+                    self.assertIn(part, cur)  # type: ignore[operator]
+                    cur = cur[part]  # type: ignore[index]
+                self.assertIsInstance(cur, str)
+                self.assertFalse(key_ref_re.match(cur))  # type: ignore[arg-type]
+                return cur
+            return obj
+
+        self.assertEqual(_resolve_refs(s_data), e_data)
 
         def _leaf_entries(obj: dict, prefix: str = "") -> dict[str, str]:
             out: dict[str, str] = {}
@@ -788,11 +811,11 @@ class TestCoordinatorAndServices(unittest.IsolatedAsyncioTestCase):
                     out[p] = str(v)
             return out
 
-        s_leaves = _leaf_entries(s_data)
+        s_leaves = _leaf_entries(e_data)
         c_leaves = _leaf_entries(c_data)
         self.assertEqual(set(s_leaves), set(c_leaves))
         placeholder_re = re.compile(r"\{([^{}]+)\}")
-        for label, leaves in (("strings.json", s_leaves), ("cs.json", c_leaves)):
+        for label, leaves in (("translations/en.json", s_leaves), ("translations/cs.json", c_leaves)):
             for key, text in leaves.items():
                 self.assertEqual(
                     placeholder_re.findall(text),
