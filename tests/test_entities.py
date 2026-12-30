@@ -74,6 +74,8 @@ class TestAllEntityPlatforms(unittest.IsolatedAsyncioTestCase):
             await climate.async_setup_entry(hass, entry, climates.extend)
             self.assertEqual(len(climates), 1)
             cl = climates[0]
+            # Regression check: adding entity must invoke DataUpdateCoordinator._schedule_refresh() without TypeError!
+            await cl.async_added_to_hass()
             self.assertEqual(cl.hvac_mode, HVACMode.HEAT_COOL)
             self.assertEqual(cl.hvac_action, HVACAction.COOLING)  # UTI compressor running in COOL!
             self.assertEqual(cl.current_temperature, 22.5)

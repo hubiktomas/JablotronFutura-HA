@@ -70,6 +70,9 @@ def install_stubs() -> None:
     class UnitOfVolumeFlowRate(StrEnum):
         CUBIC_METERS_PER_HOUR = "m³/h"
 
+    class UnitOfRatio(StrEnum):
+        PARTS_PER_MILLION = "ppm"
+
     const_mod.Platform = Platform
     const_mod.EntityCategory = EntityCategory
     const_mod.PERCENTAGE = "%"
@@ -79,6 +82,7 @@ def install_stubs() -> None:
     const_mod.UnitOfPower = UnitOfPower
     const_mod.UnitOfElectricPotential = UnitOfElectricPotential
     const_mod.UnitOfVolumeFlowRate = UnitOfVolumeFlowRate
+    const_mod.UnitOfRatio = UnitOfRatio
     const_mod.ATTR_TEMPERATURE = "temperature"
 
     # homeassistant.util.dt
@@ -310,7 +314,26 @@ def install_stubs() -> None:
     # homeassistant.helpers.device_registry
     dr_mod = _pkg("homeassistant.helpers.device_registry")
     dr_mod.CONNECTION_NETWORK_MAC = "mac"
-    dr_mod.DeviceInfo = dict
+
+    class DeviceInfo(dict):
+        __dataclass_fields__ = {"via_device_id": True, "connections": True}
+
+    class _DeviceRegistryStub:
+        def __init__(self) -> None:
+            self._next_id = 0
+            self.devices: dict[str, dict[str, Any]] = {}
+
+        def async_get_or_create(self, **kwargs: Any) -> Any:
+            self._next_id += 1
+            dev_id = f"dev_{self._next_id}"
+            self.devices[dev_id] = dict(kwargs)
+            return types.SimpleNamespace(id=dev_id, **kwargs)
+
+    dr_mod.DeviceInfo = DeviceInfo
+    dr_mod.async_get = lambda hass: (
+        getattr(hass, "_device_registry", None)
+        or (setattr(hass, "_device_registry", _DeviceRegistryStub()) or hass._device_registry)
+    )
 
     def format_mac(mac: str) -> str:
         cleaned = mac.strip().lower().replace("-", "").replace(":", "").replace(".", "")
@@ -410,16 +433,31 @@ def install_stubs() -> None:
         async def async_request_refresh(self) -> None:
             self.refresh_requests += 1
 
-        def async_add_listener(self, cb: Any) -> Any:
+        def _schedule_refresh(self) -> None:
+            """Mirror HA Core DataUpdateCoordinator._schedule_refresh() zero-arg signature."""
+            return None
+
+        def async_add_listener(self, cb: Any, context: Any = None) -> Any:
             self._listeners.append(cb)
+            self._schedule_refresh()
             return lambda: self._listeners.remove(cb)
 
     class CoordinatorEntity:
         def __class_getitem__(cls, item: Any) -> type:
             return cls
 
+        coordinator_context: Any = None
+
         def __init__(self, coordinator: Any) -> None:
             self.coordinator = coordinator
+
+        def _handle_coordinator_update(self) -> None:
+            return None
+
+        async def async_added_to_hass(self) -> None:
+            self.coordinator.async_add_listener(
+                self._handle_coordinator_update, self.coordinator_context
+            )
 
         @property
         def available(self) -> bool:
@@ -454,7 +492,30 @@ def install_stubs() -> None:
         TURN_OFF = 128
         TURN_ON = 256
 
+    class ClimateServiceArgument(StrEnum):
+        HVAC_MODE = "hvac_mode"
+
     class ClimateEntity:
+        @property
+        def native_temperature_unit(self):
+            return getattr(self, "_attr_native_temperature_unit", None)
+
+        @property
+        def native_current_temperature(self):
+            return getattr(self, "_attr_native_current_temperature", None)
+
+        @property
+        def native_target_temperature(self):
+            return getattr(self, "_attr_native_target_temperature", None)
+
+        @property
+        def current_temperature(self):
+            return self.native_current_temperature
+
+        @property
+        def target_temperature(self):
+            return self.native_target_temperature
+
         @property
         def hvac_modes(self):
             return getattr(self, "_attr_hvac_modes", [])
@@ -464,6 +525,7 @@ def install_stubs() -> None:
             return getattr(self, "_attr_preset_modes", [])
 
     clim_mod.ATTR_HVAC_MODE = "hvac_mode"
+    clim_mod.ClimateServiceArgument = ClimateServiceArgument
     clim_mod.HVACMode = HVACMode
     clim_mod.HVACAction = HVACAction
     clim_mod.ClimateEntityFeature = ClimateEntityFeature

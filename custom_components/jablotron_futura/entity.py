@@ -6,6 +6,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -14,28 +16,39 @@ from .const import COOLBREEZE_INVERTER_MANUFACTURER, DOMAIN, MANUFACTURER
 from .coordinator import FuturaConfigEntry, FuturaCoordinator
 from .registers import FuturaData
 
+_SUPPORTS_VIA_DEVICE_ID = "via_device_id" in getattr(DeviceInfo, "__dataclass_fields__", {})
+
 
 def entry_stable_id(entry: FuturaConfigEntry) -> str:
     """Return hardware-stable identifier (MAC or serial unique_id) with entry_id fallback."""
     return entry.unique_id or entry.entry_id
 
 
+def _parent_device_kwargs(entry: FuturaConfigEntry) -> dict[str, Any]:
+    """Return modern `via_device_id` (HA 2026.8+) or legacy `via_device` link kwargs."""
+    coord = getattr(entry, "runtime_data", None)
+    hub_device_id = getattr(coord, "hub_device_id", None) if coord is not None else None
+    if _SUPPORTS_VIA_DEVICE_ID:
+        return {"via_device_id": hub_device_id} if hub_device_id else {}
+    return {"via_device": (DOMAIN, entry_stable_id(entry))}
+
+
 def build_hub_device_info(entry: FuturaConfigEntry, data: FuturaData) -> DeviceInfo:
     """Build DeviceInfo for the main Jablotron Futura L/M MVHR hub."""
     stable_id = entry_stable_id(entry)
     dev = data.device_info
-    info = DeviceInfo(
-        identifiers={(DOMAIN, stable_id)},
-        name=entry.title or f"Jablotron {dev.model_name}",
-        manufacturer=MANUFACTURER,
-        model=dev.model_name,
-        sw_version=dev.fw_revision,
-        hw_version=dev.hw_revision,
-        serial_number=str(dev.serial_number) if dev.serial_number else None,
-    )
+    kwargs: dict[str, Any] = {
+        "identifiers": {(DOMAIN, stable_id)},
+        "name": entry.title or f"Jablotron {dev.model_name}",
+        "manufacturer": MANUFACTURER,
+        "model": dev.model_name,
+        "sw_version": dev.fw_revision,
+        "hw_version": dev.hw_revision,
+        "serial_number": str(dev.serial_number) if dev.serial_number else None,
+    }
     if dev.mac_address:
-        info["connections"] = {(CONNECTION_NETWORK_MAC, dev.mac_address)}
-    return info
+        kwargs["connections"] = {(CONNECTION_NETWORK_MAC, dev.mac_address)}
+    return DeviceInfo(**kwargs)
 
 
 def build_coolbreeze_device_info(
@@ -57,11 +70,11 @@ def build_coolbreeze_device_info(
         sw_version = inv.firmware_version
     return DeviceInfo(
         identifiers={(DOMAIN, f"{stable_id}:coolbreeze")},
-        via_device=(DOMAIN, stable_id),
         name="CoolBreeze",
         manufacturer=manufacturer,
         model=model,
         sw_version=sw_version,
+        **_parent_device_kwargs(entry),
     )
 
 
@@ -70,10 +83,10 @@ def build_variobreeze_device_info(entry: FuturaConfigEntry) -> DeviceInfo:
     stable_id = entry_stable_id(entry)
     return DeviceInfo(
         identifiers={(DOMAIN, f"{stable_id}:variobreeze")},
-        via_device=(DOMAIN, stable_id),
         name="VarioBreeze",
         manufacturer=MANUFACTURER,
         model="VarioBreeze Zone Ventilation",
+        **_parent_device_kwargs(entry),
     )
 
 
@@ -97,10 +110,10 @@ def build_peripheral_device_info(
 
     return DeviceInfo(
         identifiers={(DOMAIN, f"{stable_id}:{kind}_{slot}")},
-        via_device=(DOMAIN, stable_id),
         name=name,
         manufacturer=MANUFACTURER,
         model=model,
+        **_parent_device_kwargs(entry),
     )
 
 

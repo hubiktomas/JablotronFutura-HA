@@ -17,7 +17,6 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import (
-    CONCENTRATION_PARTS_PER_MILLION,
     PERCENTAGE,
     EntityCategory,
     UnitOfElectricPotential,
@@ -28,6 +27,15 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
+
+try:
+    from homeassistant.const import UnitOfRatio
+
+    _UNIT_PPM: str = UnitOfRatio.PARTS_PER_MILLION
+except ImportError:
+    from homeassistant.const import CONCENTRATION_PARTS_PER_MILLION
+
+    _UNIT_PPM = CONCENTRATION_PARTS_PER_MILLION
 
 from .coordinator import FuturaConfigEntry, FuturaCoordinator
 from .entity import (
@@ -505,7 +513,7 @@ def _build_peripheral_sensors(
             key=f"{kind}_{slot}_co2",
             name="CO2",
             value_fn=lambda d: r.co2_ppm if (r := _get_reading(d)) else None,
-            unit=CONCENTRATION_PARTS_PER_MILLION,
+            unit=_UNIT_PPM,
             device_class=SensorDeviceClass.CO2,
             state_class=SensorStateClass.MEASUREMENT,
             attrs_fn=lambda d: (

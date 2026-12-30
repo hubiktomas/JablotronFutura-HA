@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.climate import (
-    ATTR_HVAC_MODE,
     ClimateEntity,
     ClimateEntityFeature,
     HVACAction,
@@ -45,6 +44,15 @@ from .registers import (
     encode_humidity_setpoint,
 )
 
+try:
+    from homeassistant.components.climate import ClimateServiceArgument
+
+    _ATTR_HVAC_MODE: str = ClimateServiceArgument.HVAC_MODE
+except ImportError:
+    from homeassistant.components.climate import ATTR_HVAC_MODE as _ATTR_HVAC_MODE
+
+_USE_NATIVE_CLIMATE_TEMP = hasattr(ClimateEntity, "native_temperature_unit")
+
 PRESET_NONE = "none"
 PRESET_BOOST = "boost"
 PRESET_CIRCULATION = "circulation"
@@ -68,7 +76,6 @@ async def async_setup_entry(
 class FuturaClimate(FuturaEntity, ClimateEntity):
     """Unified ClimateEntity for Jablotron Futura ventilation + CoolBreeze HVAC."""
 
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_min_temp = MIN_TARGET_TEMP
     _attr_max_temp = MAX_TARGET_TEMP
     _attr_target_temperature_step = 0.5
@@ -76,6 +83,31 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
     _attr_max_humidity = 75
     _attr_fan_modes = ["off", "level_1", "level_2", "level_3", "level_4", "level_5", "auto"]
     _attr_translation_key = "futura_climate"
+
+    if _USE_NATIVE_CLIMATE_TEMP:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def native_current_temperature(self) -> float | None:
+            data = self.futura_data
+            return data.temp_indoor if data else None
+
+        @property
+        def native_target_temperature(self) -> float | None:
+            data = self.futura_data
+            return data.target_temp_c if data else None
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def current_temperature(self) -> float | None:
+            data = self.futura_data
+            return data.temp_indoor if data else None
+
+        @property
+        def target_temperature(self) -> float | None:
+            data = self.futura_data
+            return data.target_temp_c if data else None
 
     def __init__(
         self, entry: FuturaConfigEntry, coordinator: FuturaCoordinator, data: FuturaData
@@ -116,19 +148,9 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
         )
 
     @property
-    def current_temperature(self) -> float | None:
-        data = self.futura_data
-        return data.temp_indoor if data else None
-
-    @property
     def current_humidity(self) -> float | None:
         data = self.futura_data
         return data.humi_indoor if data else None
-
-    @property
-    def target_temperature(self) -> float | None:
-        data = self.futura_data
-        return data.target_temp_c if data else None
 
     @property
     def target_humidity(self) -> int | None:
@@ -207,8 +229,8 @@ class FuturaClimate(FuturaEntity, ClimateEntity):
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set preferred temperature (HR 10 `cfg_temp_set`, 0.1°C)."""
-        if ATTR_HVAC_MODE in kwargs and kwargs[ATTR_HVAC_MODE] is not None:
-            await self.async_set_hvac_mode(kwargs[ATTR_HVAC_MODE])
+        if _ATTR_HVAC_MODE in kwargs and kwargs[_ATTR_HVAC_MODE] is not None:
+            await self.async_set_hvac_mode(kwargs[_ATTR_HVAC_MODE])
         if ATTR_TEMPERATURE not in kwargs:
             return
         temp = max(MIN_TARGET_TEMP, min(MAX_TARGET_TEMP, float(kwargs[ATTR_TEMPERATURE])))

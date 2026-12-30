@@ -164,6 +164,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
         self._uti_cfg_regs: list[int] | None = None
         self._last_auth_ts: float | None = None
         self._pending_refresh_task: asyncio.Task[None] | None = None
+        self.hub_device_id: str | None = None
 
         if initial_data is not None:
             self.data = initial_data
@@ -649,7 +650,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
                 self._last_auth_ts = None
 
         self._apply_optimistic(optimistic)
-        self._schedule_refresh(delay=refresh_delay)
+        self._schedule_post_write_refresh(delay=refresh_delay)
 
     async def async_write_registers(
         self,
@@ -674,7 +675,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
                 self._last_auth_ts = None
 
         self._apply_optimistic(optimistic)
-        self._schedule_refresh(delay=refresh_delay)
+        self._schedule_post_write_refresh(delay=refresh_delay)
 
     async def async_write_away(self, begin_ts: int, end_ts: int) -> None:
         """Write `func_away_begin` (HR 6-7) and `func_away_end` (HR 8-9) atomically via FC 16."""
@@ -765,7 +766,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
                 await self.coolbreeze_client.async_close()
 
         self._apply_optimistic(optimistic)
-        self._schedule_refresh(delay=DEFAULT_POST_WRITE_REFRESH_DELAY)
+        self._schedule_post_write_refresh(delay=DEFAULT_POST_WRITE_REFRESH_DELAY)
 
     def _apply_optimistic(
         self, optimistic: Callable[[FuturaData], None] | None
@@ -777,7 +778,7 @@ class FuturaCoordinator(DataUpdateCoordinator[FuturaData]):
         optimistic(updated)
         self.async_set_updated_data(updated)
 
-    def _schedule_refresh(self, *, delay: float) -> None:
+    def _schedule_post_write_refresh(self, *, delay: float) -> None:
         """Schedule a debounced verification poll shortly after a write command."""
         if self._pending_refresh_task and not self._pending_refresh_task.done():
             self._pending_refresh_task.cancel()

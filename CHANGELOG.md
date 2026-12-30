@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-30
+
+### Fixed
+- **Critical:** Renamed `FuturaCoordinator._schedule_refresh()` to `_schedule_post_write_refresh()` to eliminate a method-name collision with Home Assistant's `DataUpdateCoordinator._schedule_refresh()`, fixing the `TypeError` that prevented `climate` entity registration and broke periodic coordinator refresh scheduling.
+- Fixed `HR 900` access code authentication on freshly booted Linux / Home Assistant OS hosts (`_last_auth_ts` now uses `None` instead of `0.0` so monotonic boot uptime < 180 s never skips authentication).
+- Resolved all Home Assistant 2026.x deprecation warnings while preserving backwards compatibility with HA 2024.12+:
+  - `ClimateEntity` uses `native_temperature_unit`, `native_current_temperature`, `native_target_temperature`, and `ClimateServiceArgument.HVAC_MODE` on HA 2026.11+.
+  - `sensor.py` uses `UnitOfRatio.PARTS_PER_MILLION` on HA 2026.8+.
+  - `entity.py` constructs `DeviceInfo(..., connections=...)` cleanly without dict-item assignment and registers the hub device upfront so sub-devices link via `via_device_id` on HA 2026.8+.
+
 ## [1.0.0] - 2026-12-30
 
 ### Added

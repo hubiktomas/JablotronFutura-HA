@@ -14,6 +14,7 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -75,6 +76,7 @@ from .const import (
     DEFAULT_WORD_ORDER,
     DOMAIN,
     EXT_BTN_MODE_OPTION_TO_RAW,
+    MANUFACTURER,
     MAX_EXT_BTN_DURATION,
     PLATFORMS,
     PROTOCOL_TCP,
@@ -87,6 +89,7 @@ from .const import (
     SERVICE_WRITE_REGISTERS,
 )
 from .coordinator import FuturaConfigEntry, FuturaCoordinator, PresetDurations
+from .entity import entry_stable_id
 from .modbus import AsyncModbusClient, ModbusError
 
 _LOGGER = logging.getLogger(__name__)
@@ -289,6 +292,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: FuturaConfigEntry) -> bo
             f"Jablotron Futura at {host}:{port} returned no initial data"
         )
     entry.runtime_data = coordinator
+
+    # Register hub device upfront so child sub-devices can reference its device_id
+    # via modern `via_device_id` (avoiding deprecated `via_device` in HA 2026.8+).
+    dev_reg = dr.async_get(hass)
+    dev_info = initial_data.device_info
+    hub_kwargs: dict[str, Any] = {
+        "config_entry_id": entry.entry_id,
+        "identifiers": {(DOMAIN, entry_stable_id(entry))},
+        "name": entry.title or f"Jablotron {dev_info.model_name}",
+        "manufacturer": MANUFACTURER,
+        "model": dev_info.model_name,
+        "sw_version": dev_info.fw_revision,
+        "hw_version": dev_info.hw_revision,
+        "serial_number": str(dev_info.serial_number) if dev_info.serial_number else None,
+    }
+    if dev_info.mac_address:
+        hub_kwargs["connections"] = {(dr.CONNECTION_NETWORK_MAC, dev_info.mac_address)}
+    hub_device = dev_reg.async_get_or_create(**hub_kwargs)
+    coordinator.hub_device_id = hub_device.id
 
     _LOGGER.info(
         "Jablotron %s (FW %s, word_order=%s) connected: CoolBreeze=%s, VarioBreeze=%s, "
